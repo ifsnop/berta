@@ -1,6 +1,6 @@
 <?php
 /**
- * BERTA — verificación de los problemas encontrados en la revisión (docs/review-and-proposed-fixes.html).
+ * BERTA — verificación de los problemas encontrados en la revisión (docs/issues.md).
  *
  * Cada elemento de la lista tiene una comprobación. Casi todas ejecutan BERTA (main.php) en un directorio
  * temporal y comparan su salida con un modelo de referencia independiente incluido en este fichero, de modo
@@ -811,7 +811,7 @@ if (!isset($opts['no-write']) && $ONLY === null) {
     $md .= "\n## Resolved (" . count($done) . ")\n\n";
     $md .= $done ? $hdr . implode('', array_map($row, array_keys($done), $done)) : "None yet.\n";
     $md .= "\nAliases from the maths review: " . implode(', ', array_map(fn($k, $v) => "$k = $v", array_keys($ALIASES), $ALIASES)) . ". P3 needs no change.\n";
-    $md .= "Details of every item and fix: `docs/review-and-proposed-fixes.html`.\n";
+    $md .= "Details of every item and fix: `docs/issues.md`.\n";
     file_put_contents($STATUS_FILE, $md);
     echo "Status written to tests/fix-status.md\n";
 }

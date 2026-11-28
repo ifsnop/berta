@@ -52,4 +52,4 @@ OPEN = still to fix · MANUAL = needs a decision or review · BLOCKED = depends 
 | Q3 | FIXED | Is SASS-C ConeOfSilence an elevation angle or a half-angle from vertical? (E8) — answered | manual | decision recorded: ConeOfSilence is the half-angle measured from the radar's vertical; 0° means no cone. Radius = height above radar × tan(angle). |
 
 Aliases from the maths review: E1 = M1, E2 = M5, S1 = E3, S3 = X6. P3 needs no change.
-Details of every item and fix: `docs/review-and-proposed-fixes.html`.
+Details of every item and fix: `docs/issues.md`.
