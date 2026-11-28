@@ -378,18 +378,23 @@ function KML_write(string $filename, string $FL, string $content, bool $disableK
 
         return true;
     }
-    logger(" V> Guardando fichero {$filename}.kmz");
+    $base = "{$filename}{$FL}"; // mismo nombre que la rama KML, con el nivel de vuelo (O1)
+    logger(" V> Guardando fichero {$base}.kmz");
 
     $zip = new ZipArchive();
-    $res = $zip->open($filename . ".kmz", ZIPARCHIVE::CREATE | ZIPARCHIVE::OVERWRITE);
-    if (! $res) {
-        logger(" E> No se puede crear el fichero {$filename}.kmz");
+    // open() devuelve true o un código de error entero (que también es "verdadero")
+    $res = $zip->open("{$base}.kmz", ZipArchive::CREATE | ZipArchive::OVERWRITE);
+    if ($res !== true) {
+        logger(" E> No se puede crear el fichero {$base}.kmz (código ZipArchive {$res})");
         exit(-1);
     }
-    $zip->addFromString("{$filename}{$FL}.kml", $content);
-    $zip->close();
+    // dentro del zip solo el nombre del fichero, sin la ruta
+    if (!$zip->addFromString(basename($base) . ".kml", $content) || !$zip->close()) {
+        logger(" E> Problema al guardar {$base}.kmz");
+        exit(-1);
+    }
 
-    return;
+    return true;
 }
 
 
