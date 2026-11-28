@@ -1,8 +1,26 @@
+Proposed fixes still pending from the BERTA review (docs/issues.md, "Pending changes").
+
+Only the changes that are not applied yet are here; the ones already applied
+(1, 2, 3, 4, 5b, 5c, 9, 10, 11) are in their own commits, not in this patch.
+
+  inc.calculos.php       Change 5a  delete obsolete constants (M4)
+                         Change 6   parts A-E, replaces the block from "CASO A" to the end of
+                                    calcula_vertices_interseccion() (L1, E3, E4 flag, E6, E7, P1, P2 flag, S2)
+  inc.multiCalculos.php  Change 7   multicobertura() body from multi_refinamiento(), debug print removed,
+                                    "unica" folder kept in the -2 output (X3, X6)
+                         Change 8   new multi_refinamiento() (X6)
+  main.php               BERTA_VERSION_CACHE 1 -> 2, so every single-radar cache is recomputed
+
+Base: commit 5ecd0ea (same code as bfe5c7c). Apply from the repository root with
+    git apply tests/prototype/proposed-fixes.patch
+Checked on a copy of 5ecd0ea: tests/verify_fixes.php goes from 16 to 24 FIXED, with no
+regressions (still open: X5, O2, O5, O6, which the patch does not cover).
+
 diff --git a/inc.calculos.php b/inc.calculos.php
-index abb665e..8e4c9ff 100644
+index df17e93..9666bb2 100644
 --- a/inc.calculos.php
 +++ b/inc.calculos.php
-@@ -3,14 +3,6 @@ declare(strict_types=1);
+@@ -3,13 +3,6 @@ declare(strict_types=1);
  
  use Ifsnop\MartinezRueda as MR;
  
@@ -13,26 +31,19 @@ index abb665e..8e4c9ff 100644
 -const BERTA_INTERSECTION_TOLERANCE_LIMIT_M = BERTA_INTERSECTION_TOLERANCE_LIMIT_NM * BERTA_MILLA_NAUTICA_EN_METROS; // Distancia máxima entre subdivisiones entre vértices
 -const BERTA_MALLA_TOO_SMALL_CHECK = 22500; // Si la malla es menor que este número de celdas, se considera demasiado pequeña y se vuelve a intentar con más precisión
 -const BERTA_INTERSECTION_CACHE_TOLERANCE = 5; // Número de decimales a los que se redondean los ángulos para cachear los cosenos y senos de los azimuths. Más precisión = más memoria y más tiempo de cálculo, menos precisión = menos memoria y menos tiempo de cálculo.
--
+ 
  /**
-  * Calcula el ángulo de máxima cobertura del radar sobre la superficie terrestre.
+  * Calcula el ángulo de máxima cobertura del radar para un nivel de vuelo, limitado sólo por el alcance.
+@@ -30,7 +23,7 @@ const BERTA_INTERSECTION_CACHE_TOLERANCE = 5; // Número de decimales a los que
+  * Se despeja α, que es el ángulo geocéntrico (en el vértice del centro de la Tierra)
+  * entre el radar y el punto más lejano del nivel de vuelo que queda dentro del alcance.
+  * Multiplicado por el radio terrestre aumentado da la distancia sobre la Tierra aumentada.
+- * El terreno no interviene aquí: lo limita después el screening (create_matriz_obstaculos).
++ * El terreno no interviene aquí: lo limita después el screening (calcula_cruces).
   *
-@@ -48,10 +40,10 @@ function calculaAnguloMaximaCobertura($radar, $flm){
-     // Ley de cosenos aplicada al triángulo geocéntrico:
-     // vértices en el centro de la Tierra, el radar y el objetivo al flight level dado.
-     // El ángulo resultante es la separación angular geocéntrica máxima alcanzable.
--    $anguloMaxCob = acos(
--        (pow($earthToRadar,2) + pow($earthToFl,2) - pow($radar['range'] * BERTA_MILLA_NAUTICA_EN_METROS,2))
--        / (2 * $earthToRadar * $earthToFl)
--    );
-+    $cosAngulo = (pow($earthToRadar,2) + pow($earthToFl,2) - pow($radar['range'] * BERTA_MILLA_NAUTICA_EN_METROS,2))
-+        / (2 * $earthToRadar * $earthToFl);
-+    // > 1: el alcance no llega al nivel de vuelo (ángulo 0, sin cobertura); < -1 no es posible geométricamente
-+    $anguloMaxCob = acos(max(-1.0, min(1.0, $cosAngulo)));
-     if ( $debug ) {
-         print "radioTerrestreAumentado: " . $radar['screening']['radioTerrestreAumentado'] . PHP_EOL;
-         print "flm: " . $flm . PHP_EOL;
-@@ -155,632 +147,448 @@ function polarToLatLon(
+  * Valores que puede devolver (radianes):
+  *   - 0: el alcance no llega al nivel de vuelo. Ocurre cuando el alcance es menor o igual que la
+@@ -167,661 +160,448 @@ function polarToLatLon(
  
  /**
   * CASO A
@@ -146,6 +157,16 @@ index abb665e..8e4c9ff 100644
       */
      $dx = $xb - $xa;
      $dy = $yb - $ya;
+-    if (0.0 == ($dy - $m * $dx)) { // recta paralela a la de alcance máximo (o segmento nulo): no hay muro
+-        return false;
++    $den = $dy - $m * $dx;
++    if (0.0 == $den) {
++        return array();
++    }
++    $t = ($m * $xa - $ya) / $den;
++    if ($t < 1) { // la recta de alcance queda antes del último obstáculo
++        return array();
+     }
 -    $t = ($m * $xa - $ya) / ($dy - $m * $dx);
 -    if ($t >= 1) { // Más allá del último obstáculo
 -        $xi = $xa + $t * $dx;   // Punto de intersección
@@ -162,22 +183,14 @@ index abb665e..8e4c9ff 100644
 -            $xil,
 -            $yil,
 -        );
-+    $den = $dy - $m * $dx;
-+    if (0.0 == $den) {
-+        return array();
-     }
--    return false;
-+    $t = ($m * $xa - $ya) / $den;
-+    if ($t < 1) { // la recta de alcance queda antes del último obstáculo
-+        return array();
-+    }
 +    $xi = $xa + $t * $dx;
 +    $yi = $ya + $t * $dy;
 +    $radioTope = BERTA_MAX_WALL_HEIGHT + $radar['screening']['radioTerrestreAumentado'];
 +    if (hypot($xi, $yi) >= $radioTope) {
 +        // la intersección ya está por encima del tope del muro: basta con ella (antes se movía fuera de la recta)
 +        return array([$xi, $yi]);
-+    }
+     }
+-    return false;
 +    $alpha_m = atan($m);
 +    return array([$xi, $yi], [$radioTope * cos($alpha_m), $radioTope * sin($alpha_m)]);
  }
@@ -481,16 +494,40 @@ index abb665e..8e4c9ff 100644
  }
  
 -/*
-- * Convierte el fichero de screening en una matriz de obstáculos teniendo en cuenta el radio terrestre
+- * Convierte el screening en una polilínea por acimut, en coordenadas cartesianas respecto al centro de la
+- * Tierra aumentada (x horizontal, y vertical, en metros), recortada al alcance y cerrada con el muro final.
+- * Después se buscan los cruces de esta polilínea con la circunferencia del nivel de vuelo
+- * (create_matriz_intersecciones). Los obstáculos con ángulo central mayor que el ángulo de máxima
+- * cobertura α (calculaAnguloMaximaCobertura) se descartan: están más allá del alcance.
+- *
 - * @param array $radar Datos del sensor
 - * @param float $flm Nivel de vuelo en metros
-- * @return array matriz de obstáculos con respecto al centro de la tierra
+- * @return array [acimut => [i => [x, y]]]. Para cada acimut la lista es uno de estos tres casos:
+- *
+- *   1. Sólo el radar: [0 => [0, Rk + terreno + torre]].
+- *      Ningún obstáculo del screening queda dentro de α: o el alcance no llega al nivel (α = 0), o el
+- *      primer punto del screening está más lejos que el alcance horizontal a ese nivel (decenas o
+- *      cientos de metros). Sin obstáculos no hay recta con la que construir el muro, así que no se añade;
+- *      la polilínea no corta el nivel y el acimut no tiene cobertura.
+- *
+- *   2. Radar + obstáculos, sin muro. No ocurre con los screenings habituales; dos causas posibles:
+- *      a) el último obstáculo conservado está por encima de 30.000 m: el screening ya termina por
+- *         encima de cualquier nivel de vuelo y no hace falta muro;
+- *      b) create_muro() no encuentra intersección útil: la recta radar -> último obstáculo es paralela
+- *         a la recta de alcance máximo, o la corta antes de ese obstáculo (t < 1), lo que exigiría una
+- *         línea de visión casi vertical.
 +/**
 + * Cruces entre la circunferencia del nivel de vuelo y el perfil (más el muro final) de cada acimut.
 + * Sustituye a create_matriz_obstaculos() + create_matriz_intersecciones().
 + * Cada punto se clasifica una sola vez como dentro (r² < W²) o fuera, así que la paridad de los cruces
 + * es siempre correcta sin sumar 10 cm a W ni usar épsilon.
   *
+- *   3. Radar + obstáculos + 2 puntos de muro (caso normal).
+- *      Más allá del último obstáculo, lo más bajo que el radar ve es la recta que va del radar a ese
+- *      obstáculo. El primer punto del muro es donde esa recta corta la recta de alcance máximo; el
+- *      segundo está sobre la recta de alcance a BERTA_MAX_WALL_HEIGHT, por encima de cualquier nivel de
+- *      vuelo. Así la polilínea termina siempre por encima del nivel y la cobertura se cierra en el
+- *      alcance máximo. (Si el primer punto ya está más alto que ese tope, el segundo toma su altura.)
 + * @return array [acimut => lista de distancias en NM, en orden desde el radar]
   */
 -function create_matriz_obstaculos(array &$radar, float $flm)
@@ -515,7 +552,7 @@ index abb665e..8e4c9ff 100644
 -
 -    $matriz_obstaculos = []; // la estructura es [numero de azimuth][numero de obstaculo]
 -    foreach ($radar['screening']['listaAzimuths'] as $azimut => $listaObstaculos) {
--        $xa = $xb = $yb = $alt = 0.0;
+-        $xa = $xb = $yb = $alt = $altUltimo = 0.0;
 -        $ya = $radar['screening']['towerHeight'] +
 -            $radar['screening']['terrainHeight'] +
 -            $radar['screening']['radioTerrestreAumentado'];
@@ -578,6 +615,7 @@ index abb665e..8e4c9ff 100644
 -                print "[" . ($i + 1) . ",$azimut] alt: $alt, ang: $ang, r: $r => $xb,$yb" . PHP_EOL;
 -
 -            $matriz_obstaculos[$azimut][$i] = [$xb, $yb];
+-            $altUltimo = $alt; // altitud del último obstáculo conservado (dentro del alcance)
 +/**
 + * Cruces de un segmento con la circunferencia de radio W. $f1 y $f2 son x²+y²-W² en los extremos,
 + * calculados una sola vez por punto para que dos segmentos contiguos clasifiquen igual el punto común.
@@ -622,7 +660,8 @@ index abb665e..8e4c9ff 100644
 -        $i++;
 -        // Si no existe muro final, se calcula el muro: el primer punto será la intersección
 -        // entre la línea que forman el radar y el último punto con la línea de máximo rango.
--        if ($alt <= 30000) {
+-        // Sin obstáculos dentro del alcance (sólo el radar, xb = 0) no hay recta para el muro: caso 1, sin cobertura.
+-        if ($altUltimo <= 30000 && $xb > 0.0) {
 -            $ret = create_muro($radar, $xa, $ya, $xb, $yb, $m);
 -            if ( $ret !== false ) { // no es necesario insertarlo porque el muro queda detrás del último obstáculo
 -                [$xi, $yi, $xil, $yil] = $ret;
@@ -1046,26 +1085,11 @@ index abb665e..8e4c9ff 100644
  }
  
  /*
-diff --git a/inc.cargarScreening.php b/inc.cargarScreening.php
-index c871f38..a5943ec 100644
---- a/inc.cargarScreening.php
-+++ b/inc.cargarScreening.php
-@@ -238,8 +238,8 @@ function cargarDatosTerreno($radar, float $forzarAlcance = -1.0)
- 	if ($forzarAlcance > 0) {
- 		// utiliza el alcance que pasamos a la función
- 		$radar['range'] = $forzarAlcance;
--		logger(" I> Se ha forzado un alcance de " . ($radar['range'] / BERTA_MILLA_NAUTICA_EN_METROS) .
--			"NM / " . $radar['range'] . "m");
-+		logger(" I> Se ha forzado un alcance de " . $radar['range'] .
-+			"NM / " . ($radar['range'] * BERTA_MILLA_NAUTICA_EN_METROS) . "m");
- 	} else {
- 		// utiliza el alcance definido en el .rdb para un radar secundario
- 		$radar['range'] = $radar['secondaryMaximumRange'];
 diff --git a/inc.multiCalculos.php b/inc.multiCalculos.php
-index e456a60..a11aa99 100644
+index 51d5679..e0e822b 100644
 --- a/inc.multiCalculos.php
 +++ b/inc.multiCalculos.php
-@@ -116,144 +116,39 @@ function multicobertura(array &$coberturas, int $fl, array $calculoMode): false|
+@@ -123,144 +123,39 @@ function multicobertura(array &$coberturas, int $fl, array $calculoMode): false|
      $flWithPad = str_pad((string) $fl, 3, "0", STR_PAD_LEFT);
      $radarWithFl = implode(',', $sensores) . "-" . $flWithPad;
  
@@ -1117,7 +1141,17 @@ index e456a60..a11aa99 100644
 -			$coverageNames_fixed = "de más de {$numero_solape}";
 -		} else {
 -			$coverageNames_fixed = $coverageNames[$numero_solape];
--		}
++	ksort($celdas_por_nivel);
++
++	foreach ($celdas_por_nivel as $numero_solape => $celdas) {
++		$coverageNames_fixed = ($numero_solape >= count($coverageNames)) ? "de más de {$numero_solape}" : $coverageNames[$numero_solape];
++		logger(" N> == Cobertura $coverageNames_fixed: " . count($celdas) . " zonas");
++		ksort($celdas);
++		foreach ($celdas as $nombre_grupo_sensores => $poligono) {
++			$normalized = KML_normalizePolygonsForKML($poligono->getArray());
++			$coverages_per_level_KML[$numero_solape][$nombre_grupo_sensores] =
++				KML_normalized2KML($normalized, $numero_solape, explode(',', $nombre_grupo_sensores), $fl);
+ 		}
 -		logger(" N> == Calculando cobertura $coverageNames_fixed"); // mono, doble, triple, etc...
 -		$coverages_per_level_KML[$numero_solape] = array();
 -		$mr_polygons[$numero_solape] = array();
@@ -1204,17 +1238,7 @@ index e456a60..a11aa99 100644
 -				exit(0);
 -			}
 -			*/
-+	ksort($celdas_por_nivel);
-+
-+	foreach ($celdas_por_nivel as $numero_solape => $celdas) {
-+		$coverageNames_fixed = ($numero_solape >= count($coverageNames)) ? "de más de {$numero_solape}" : $coverageNames[$numero_solape];
-+		logger(" N> == Cobertura $coverageNames_fixed: " . count($celdas) . " zonas");
-+		ksort($celdas);
-+		foreach ($celdas as $nombre_grupo_sensores => $poligono) {
-+			$normalized = KML_normalizePolygonsForKML($poligono->getArray());
-+			$coverages_per_level_KML[$numero_solape][$nombre_grupo_sensores] =
-+				KML_normalized2KML($normalized, $numero_solape, explode(',', $nombre_grupo_sensores), $fl);
- 		}
+-		}
 -
 -	 	// sumar todos los polígonos de este nivel para generar un polígono único que represente la cobertura de este nivel
 -		if ( !isset($mr_polygons[$numero_solape]) || (count($mr_polygons[$numero_solape]) < 1) ) {
@@ -1236,7 +1260,7 @@ index e456a60..a11aa99 100644
  	}
  
  	// Estructura para meter los kml de los polígonos en carpetas
-@@ -278,7 +173,6 @@ function multicobertura(array &$coberturas, int $fl, array $calculoMode): false|
+@@ -285,7 +180,6 @@ function multicobertura(array &$coberturas, int $fl, array $calculoMode): false|
  	foreach ($coverages_per_level_KML as $numero_solape => $solapes) {
  		$kml_per_level = ""; // para cada tipo (mono, doble, triple) guardamos todos los kml
  		foreach($solapes as $nombre_grupos_radares => $kml_group) {
@@ -1244,7 +1268,7 @@ index e456a60..a11aa99 100644
  			$kml_per_level .= $kml_group;
  		}
  		if ( !empty($kml_per_level) ) {
-@@ -287,7 +181,7 @@ function multicobertura(array &$coberturas, int $fl, array $calculoMode): false|
+@@ -294,7 +188,7 @@ function multicobertura(array &$coberturas, int $fl, array $calculoMode): false|
  		}
  	}
  
@@ -1253,11 +1277,10 @@ index e456a60..a11aa99 100644
  
  	// multiradar-inversa: por ejemplo, todas las coberturas en las que esté paracuellos1 ordenadas por niveles
   	$kml_inversa = "";
-@@ -456,3 +350,70 @@ function cache_operation(array|MR\Polygon $polygon1, ?MR\Polygon $polygon2, stri
+@@ -468,3 +362,69 @@ function cache_operation(array|MR\Polygon $polygon1, ?MR\Polygon $polygon2, stri
  	file_put_contents($filename, serialize($result));
  	return $result;
  }
-+
 +
 +/**
 + * Cobertura multiradar por refinamiento incremental.
@@ -1325,55 +1348,15 @@ index e456a60..a11aa99 100644
 +	return $resultado;
 +}
 diff --git a/main.php b/main.php
-index bcbf115..1c0f40b 100644
+index fa90531..29daba7 100644
 --- a/main.php
 +++ b/main.php
-@@ -11,8 +11,15 @@ const BERTA_GUARDAR_POR_NIVEL = 0; // puntero para el array de resultados
- const BERTA_GUARDAR_POR_RADAR = 1; // puntero para el array de resultados
- const BERTA_ANGULO_CONO = 45.0; // ángulo del cono de silencio (si no hay cono, sería 0º)
- const BERTA_MAX_WALL_HEIGHT = 32714.4; // máxima altitud de la pared que marca final de cobertura
--CONST BERTA_FEET_TO_METERS = 0.30480370641307;
-+const BERTA_FEET_TO_METERS = 0.3048; // pie internacional (antes 0.30480370641307 = 1/3.2808)
- const BERTA_RAMER_DOUGLAS_PEUCKER_PRECISION = 0.000001;
-+// El suelo de visibilidad entre puntos del screening sigue la línea de visión más alta hasta ese punto
-+// (máximo acumulado del ángulo de elevación). Activar tras confirmar la semántica del screening de PREDICT.
-+const BERTA_PERFIL_ESCALONADO = false;
-+// Posiciones sobre el elipsoide WGS84 (Vincenty) en lugar de una esfera de radio BERTA_RADIO_TERRESTRE.
-+// Activar tras confirmar contra una cobertura exportada de PREDICT.
-+const BERTA_ELIPSOIDE_WGS84 = false;
-+const BERTA_SUBDIVISION_RADIAL_NM = 10.0; // longitud máxima de un lado radial antes de subdividirlo (NM)
+@@ -21,7 +21,7 @@ const BERTA_ELIPSOIDE_WGS84 = false;
+ const BERTA_SUBDIVISION_RADIAL_NM = 10.0; // longitud máxima de un lado radial antes de subdividirlo (NM)
+ // Versión del formato y del cálculo de la caché monoradar: incrementarla cuando cambie el cálculo de
+ // coberturas invalida todas las cachés existentes (forma parte de la firma, ver firmaCacheMono()).
+-const BERTA_VERSION_CACHE = 1;
++const BERTA_VERSION_CACHE = 2;
  
  // INCLUSIÓN DE FICHEROS
  require_once('inc.cargarScreening.php');
-@@ -320,11 +327,13 @@ function programaPrincipal(array $config)
-                 // ¿tenemos datos del terreno cargados? vamos a cargarlos una sola vez
-                 if (!isset($coberturas[$sensor]['terreno'])) {
-                     $coberturas[$sensor]['terreno'] = cargarDatosTerreno($infoCoral[$sensor], $config['max-range']); /*  !== -1 ? $config['max-range'] : $infoCoral[$sensor]['secondaryMaximumRange']); */
--                    if (false !== strpos($sensor, "-psr")) {
-+                    if ((false !== strpos($sensor, "-psr")) && (-1 == $config['max-range'])) {
-                         logger(" V> Detectado PSR, ajustando alcance");
--                        $coberturas[$sensor]['terreno']['range'] = $infoCoral[$sensor]['primaryMaximumRange'] * BERTA_MILLA_NAUTICA_EN_METROS;
--                        logger(" I>  El alcance definido para el PSR es de " . ($coberturas[$sensor]['terreno']['range'] / BERTA_MILLA_NAUTICA_EN_METROS) .
--                            "NM / " . $coberturas[$sensor]['terreno']['range'] . "m");
-+                        // el alcance se guarda en NM, igual que en cargarDatosTerreno()
-+                        $coberturas[$sensor]['terreno']['range'] = (float) $infoCoral[$sensor]['primaryMaximumRange'];
-+                        $coberturas[$sensor]['terreno']['screening']['range'] = $coberturas[$sensor]['terreno']['range'];
-+                        logger(" I>  El alcance definido para el PSR es de " . $coberturas[$sensor]['terreno']['range'] .
-+                            "NM / " . ($coberturas[$sensor]['terreno']['range'] * BERTA_MILLA_NAUTICA_EN_METROS) . "m");
-                     }
-                     logger(" V> Información del terreno procesada (" . round(microtime(true) - $timer, 3) . "s)");
-                     if (false) {
-@@ -426,7 +435,12 @@ function calculosFL(array $radar, float $fl, string $nivelVuelo, bool $calculoCo
-         $polygons = calculosFLencimaRadar2($radar, $flm);
-         
-         if ($calculoCono) {
--            $radioConom = ($flm - $hA) * tan(deg2rad(BERTA_ANGULO_CONO));
-+            // ángulo de elevación del cono definido en el .rdb (primario para PSR, secundario si no)
-+            $claveCono = (false !== strpos($radar['radar'], "-psr")) ? 'primaryConeOfSilence' : 'secondaryConeOfSilence';
-+            $anguloCono = (isset($radar[$claveCono]) && is_numeric($radar[$claveCono]) && (float) $radar[$claveCono] > 0)
-+                ? (float) $radar[$claveCono] : BERTA_ANGULO_CONO;
-+            // por encima de este ángulo de elevación no hay detección: radio = altura / tan(elevación)
-+            $radioConom = ($flm - $hA) / tan(deg2rad($anguloCono));
-             $radioCono = $radioConom / BERTA_MILLA_NAUTICA_EN_METROS; // convertimos metros en millas
-             logger(" N> Radio del Cono: " . round($radioCono, 2) . "NM / " . round($radioConom, 2) . "m");
- 

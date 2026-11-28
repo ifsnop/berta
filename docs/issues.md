@@ -246,10 +246,20 @@ distances are true ground distances. That decides `BERTA_ELIPSOIDE_WGS84` ([P2](
 
 ## Pending changes
 
-The code for every proposed change is in
-[`tests/prototype/proposed-fixes.patch`](../tests/prototype/proposed-fixes.patch) (Changes 1–8 against
-`ba079d8`). Changes 1, 2, 3, 4, 5b, 5c, 9, 10 and 11 are applied (see *Resolved*); **5a, 6 (A–E), 7 and 8
-are pending**. The patch line numbers refer to `ba079d8`; the current ones are given below.
+Pending: **5a, 6 (A–E), 7 and 8**. Their code is in
+[`tests/prototype/proposed-fixes.patch`](../tests/prototype/proposed-fixes.patch), which holds only these
+pending changes (plus `BERTA_VERSION_CACHE` 1 → 2 in `main.php`, so every single-radar cache is
+recomputed) against the current code (`5ecd0ea`). The changes already applied (1, 2, 3, 4, 5b, 5c, 9, 10,
+11) are in their commits, see *Resolved*. Apply everything at once from the repository root:
+
+```
+git apply tests/prototype/proposed-fixes.patch
+```
+
+On a copy of `5ecd0ea` the patch takes the checker from 16 to 24 FIXED with no regressions: M4, L1, X3,
+X6, E3, E6, P1 and S2 become fixed, and E4 and P2 become MANUAL (implemented behind their flags, waiting for
+Q1 and Q2). X5, O2, O5 and O6 stay open, since the patch does not cover them. If the code changes before
+the patch is applied and it no longer applies cleanly, the sections below say where each part goes.
 
 Across all of them, measured on the patched copy (calculation only, both flags off):
 
@@ -264,16 +274,16 @@ Across all of them, measured on the patched copy (calculation only, both flags o
 | `unica` layer in `-2` output | missing | present |
 | Vertex position error vs. exact sphere | up to 80 m at 250 NM | 0 m |
 
-After applying: `php -l` on the changed files, then `vendor/bin/phpstan analyse` (expect "always false"
-notes in `perfil_cartesiano` while `BERTA_PERFIL_ESCALONADO` is `false`), then the checker. When Change 6 is
-applied, raise `BERTA_VERSION_CACHE` (`main.php`) to 2 so every single-radar cache is recomputed.
+After applying: `php -l` on the changed files, then `vendor/bin/phpstan analyse`, then the checker.
+PHPStan goes from 25 findings to 22. The new ones are "always false" notes in `perfil_cartesiano` and
+`destino` while `BERTA_PERFIL_ESCALONADO` and `BERTA_ELIPSOIDE_WGS84` are `false`.
 
 ### Change 5a
 
 Fixes M4. Delete `inc.calculos.php:6–12` (the two comment lines and the constants
 `BERTA_INTERSECTION_TOLERANCE_LIMIT_NM`, `_RAD`, `_M`, `BERTA_MALLA_TOO_SMALL_CHECK` and
-`BERTA_INTERSECTION_CACHE_TOLERANCE`). Only the code that Change 6 replaces uses them, so apply it **after**
-Change 6.
+`BERTA_INTERSECTION_CACHE_TOLERANCE`). Only the code that Change 6 replaces uses them, so it goes together
+with Change 6 (when editing by hand, after it, so the line numbers below still hold).
 
 ### Change 6
 
