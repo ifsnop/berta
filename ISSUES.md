@@ -4,8 +4,8 @@ Issues found in the code and maths review of commit `ba079d8` (24 November 2026,
 data), with the proposed fix for each one and what has been fixed since.
 
 - **Live status:** `php tests/verify_fixes.php` tests every item by running BERTA and comparing with an
-  independent reference, and writes the result to [`tests/fix-status.md`](../tests/fix-status.md). Use
-  `--only=X3,O2` for single items, `--quick` to skip the slow speed tests. See [`tests/README.md`](../tests/README.md).
+  independent reference, and writes the result to [`tests/fix-status.md`](tests/fix-status.md). Use
+  `--only=X3,O2` for single items, `--quick` to skip the slow speed tests. See [`tests/README.md`](tests/README.md).
 - **Decisions** (Q items) are recorded in `tests/fix-decisions.json`.
 - **When an item is fixed:** move it from *Open* to *Resolved* below, with the commit.
 - Line numbers are for commit `5ecd0ea` unless stated otherwise.
@@ -247,7 +247,7 @@ distances are true ground distances. That decides `BERTA_ELIPSOIDE_WGS84` ([P2](
 ## Pending changes
 
 Pending: **5a, 6 (A–E), 7 and 8**. Their code is in
-[`tests/prototype/proposed-fixes.patch`](../tests/prototype/proposed-fixes.patch), which holds only these
+[`tests/prototype/proposed-fixes.patch`](tests/prototype/proposed-fixes.patch), which holds only these
 pending changes (plus `BERTA_VERSION_CACHE` 1 → 2 in `main.php`, so every single-radar cache is
 recomputed) against the current code (`5ecd0ea`). The changes already applied (1, 2, 3, 4, 5b, 5c, 9, 10,
 11) are in their commits, see *Resolved*. Apply everything at once from the repository root:

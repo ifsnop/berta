@@ -1,4 +1,4 @@
-Proposed fixes still pending from the BERTA review (docs/issues.md, "Pending changes").
+Proposed fixes still pending from the BERTA review (ISSUES.md, "Pending changes").
 
 Only the changes that are not applied yet are here; the ones already applied
 (1, 2, 3, 4, 5b, 5c, 9, 10, 11) are in their own commits, not in this patch.

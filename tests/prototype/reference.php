@@ -2,7 +2,7 @@
 /**
  * Implementación de referencia (prototipos) de los arreglos de la revisión matemática.
  *
- * Son las funciones con las que se midió todo lo que aparece en docs/issues.md,
+ * Son las funciones con las que se midió todo lo que aparece en ISSUES.md,
  * escritas de forma independiente al código de BERTA para poder compararlo con ellas. El código
  * propuesto para BERTA (Cambios 6-8, tests/prototype/proposed-fixes.patch) se derivó de aquí y se
  * comprobó contra estas funciones (tests/measurements/patched_vs_prototype.php).

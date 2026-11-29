@@ -1,6 +1,6 @@
 # Pruebas y mediciones de BERTA
 
-Todo lo que respalda `docs/issues.md`: la lista de problemas con su verificación
+Todo lo que respalda `ISSUES.md`: la lista de problemas con su verificación
 automática, la implementación de referencia con la que se midió y los scripts que dieron cada número.
 Se ejecuta desde la raíz del repositorio y necesita `composer install` y los datos de `spain.tsk/`.
 
@@ -27,7 +27,7 @@ php tests/verify_fixes.php --list     # sólo la lista
   código de BERTA, para poder compararlo con ellas.
 - `proposed-fixes.patch`: sólo los cambios propuestos que siguen pendientes (5a, 6, 7 y 8), contra el código
   actual; se aplica con `git apply tests/prototype/proposed-fixes.patch`. Los ya aplicados están en sus
-  commits (ver «Pending changes» y «Resolved» en `docs/issues.md`).
+  commits (ver «Pending changes» y «Resolved» en `ISSUES.md`).
 
 ## 3. Mediciones: `measurements/`
 
