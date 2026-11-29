@@ -161,7 +161,6 @@ function cargarDatosTerreno($radar, float $forzarAlcance = -1.0)
 			'terrainHeight' => doubleval(substr(trim($contenidoFichero[9]), DISTANCIA_A_TERRAIN_HEIGHT)),
 			'totalAzimuths' => (int) trim($contenidoFichero[10]),
 			'method'   	=> false,
-			'version'	=> 1,
 			'listaAzimuths' => array(),
 		);
 		$lineaActual = 11; // primera línea donde comienzan los AZIMUT
