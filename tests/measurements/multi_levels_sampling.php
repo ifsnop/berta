@@ -5,7 +5,8 @@
  * Requiere ejecutar antes BERTA en el directorio de trabajo, p. ej.:
  *   php main.php -2 -r "barajas paracuellos1 valladolid" -s 100 -z
  *   php tests/measurements/multi_levels_sampling.php RESULTADOS/MULTI/100.kml 100 barajas paracuellos1 valladolid 2>/dev/null
- * Variable N = número de puntos (20000 por defecto).
+ * Variable N = número de puntos (20000 por defecto). CONO=1 si BERTA se ejecutó con -c (lee la caché -cono).
+ * Las coberturas monoradar se leen de la caché (cache/<radar>/), que debe ser la de esa misma ejecución.
  * Resultado en la revisión: 0 discrepancias con caché fría; 53 % con caché caliente de otro conjunto (X1).
  */
 // usage: t4_multi_verify.php <kml> <FL3> sensor1 sensor2 ...
@@ -24,8 +25,17 @@ function placemarks(string $body): array { preg_match_all('#<Placemark>.*?<name>
 function inside(array $polys, float $la, float $lo): bool { foreach ($polys as $poly) { $in=false; foreach ($poly as $ring) if (pointInPolygon($la,$lo,$ring,count($ring))) $in=!$in; if ($in) return true; } return false; }
 $level=[]; foreach (placemarks(folderBody($txt,'multiradar-union')) as [$n,$pl]) $level[(int)explode('-',$n)[0]]=$pl;
 $unica = strpos($txt,"<name>unica</name>")!==false ? placemarks(folderBody($txt,"unica"))[0][1] : array_merge(...array_values($level)); if (strpos($txt,"<name>unica</name>")===false) echo "NOTE: no unica folder in KML\n";
+// Coberturas monoradar desde la caché de BERTA: cache/<s>/<s>-FL<fl>[-cono].json, con {"firma": ..., "poligonos": ...}
+// (M2, M3). También acepta el formato antiguo, sólo la lista de polígonos. poligonos = false: sin cobertura a ese nivel.
+$conoSufijo = getenv('CONO') ? '-cono' : '';
 $mono = [];
-foreach ($sensors as $s) { $mono[$s] = json_decode(file_get_contents("cache/$s/$s-FL$fl.json"), true); }
+foreach ($sensors as $s) {
+  $f = "cache/$s/$s-FL$fl$conoSufijo.json";
+  $j = is_file($f) ? json_decode((string) file_get_contents($f), true) : null;
+  if (is_array($j) && array_key_exists('poligonos', $j)) $j = $j['poligonos'];
+  if (!is_array($j) && false !== $j) { fwrite(STDERR, "No puedo leer la caché monoradar $f: ejecuta antes BERTA con los mismos radares, nivel y -c\n"); exit(2); }
+  $mono[$s] = $j ?: [];
+}
 $la0=90;$la1=-90;$lo0=180;$lo1=-180; foreach ($mono as $p) foreach ($p as $ring) foreach ($ring as [$a,$b]) { $la0=min($la0,$a);$la1=max($la1,$a);$lo0=min($lo0,$b);$lo1=max($lo1,$b); }
 mt_srand(42); $N=(int)(getenv('N')?:20000); $bad=0; $badU=0; $multiHit=0; $hist=[];
 for ($i=0;$i<$N;$i++) {
