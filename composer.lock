@@ -4,20 +4,20 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "738b50e56ca2502bab8c1209f4e9189c",
+    "content-hash": "13f7ab0af31bad3bd1b320a675228587",
     "packages": [
         {
             "name": "ifsnop/martinez-rueda-php",
-            "version": "2.1.1",
+            "version": "3.0.1",
             "source": {
                 "type": "git",
                 "url": "https://github.com/ifsnop/martinez-rueda-php.git",
-                "reference": "941ab02c216fb3ba5866e2f35de8ebd834db955b"
+                "reference": "fe392ee0971d5829f7735a65f7a1aeca7d97d482"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/ifsnop/martinez-rueda-php/zipball/941ab02c216fb3ba5866e2f35de8ebd834db955b",
-                "reference": "941ab02c216fb3ba5866e2f35de8ebd834db955b",
+                "url": "https://api.github.com/repos/ifsnop/martinez-rueda-php/zipball/fe392ee0971d5829f7735a65f7a1aeca7d97d482",
+                "reference": "fe392ee0971d5829f7735a65f7a1aeca7d97d482",
                 "shasum": ""
             },
             "require-dev": {
@@ -38,10 +38,10 @@
             "description": "Robust and tested library for boolean operations on polygons (union, intersection, difference, xor)",
             "support": {
                 "issues": "https://github.com/ifsnop/martinez-rueda-php/issues",
-                "source": "https://github.com/ifsnop/martinez-rueda-php/tree/2.1.1"
+                "source": "https://github.com/ifsnop/martinez-rueda-php/tree/3.0.1"
             },
-            "time": "2026-07-21T10:28:51+00:00",
-            "published-time": "2026-07-21T10:29:20+00:00"
+            "time": "2026-11-29T17:00:20+00:00",
+            "published-time": "2026-11-29T17:03:59+00:00"
         }
     ],
     "packages-dev": [
