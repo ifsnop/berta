@@ -16,7 +16,11 @@
  * Estados: FIXED (arreglado), OPEN (pendiente), MANUAL (requiere decisión o revisión humana),
  *          BLOCKED (depende de otro elemento), SKIPPED (falta algo en el entorno), ERROR (la prueba falló).
  * El resultado se guarda en tests/fix-status.md. Las decisiones manuales se registran en
- * tests/fix-decisions.json, p. ej. {"Q1": "PREDICT da puntos de terreno; BERTA_PERFIL_ESCALONADO activado"}.
+ * tests/fix-decisions.json, p. ej. {"Q3": "ConeOfSilence es el semiángulo medido desde la vertical"}.
+ *
+ * El modelo de referencia reproduce la geometría de PREDICT (docs/predict-screening-geometry.md): cada acimut
+ * sobre una esfera de radio k · R_dir(latitud, acimut) del elipsoide WGS84, distancias geodésicas y posiciones
+ * con el problema directo de Vincenty.
  */
 declare(strict_types=1);
 ini_set('memory_limit', '2G');
@@ -45,6 +49,7 @@ $ITEMS = [
     ['M5', 'Mono-radar', 'Range too short for the level gives NaN (acos without clamp) (= E2)', 'Change 5b', 'check_M5', false],
     ['M6a', 'Mono-radar', 'Malformed screening silently accepted or PHP crash (bad line, non-numeric, count, azimuth order, truncated)', 'Change 10', 'check_M6a', false],
     ['M6b', 'Mono-radar', 'Forced-range log divides NM by 1852', 'Change 4', 'check_M6b', false],
+    ['M7', 'Mono-radar', 'Screening v2 header not validated (CentralAngle, HeightReference)', 'cargarDatosTerreno()', 'check_M7', false],
     ['L1', 'Mono-radar', 'Above radar: several crossings per azimuth merged into one ring (latent)', 'Change 6A', 'check_L1', false],
     ['X1', 'Multi-radar', 'Polygon cache returns results from another radar set', 'Change 9', 'check_X1', false],
     ['X2', 'Multi-radar', 'Polygon cache ignores -m / cone / input changes', 'Change 9', 'check_X2', false],
@@ -60,16 +65,16 @@ $ITEMS = [
     ['O6', 'Output/options', 'Radar data: .rdb pointing to a missing .scr (sesolles)', 'data, not code', 'check_O6', false],
     ['O7', 'Output/options', 'A level without coverage must not produce a KML (above or below the radar, or from an old cache)', 'Change 5c', 'check_O7', false],
     ['E3', 'Maths', 'Fragile polygon union (20 m overlap, rounding): wrong points below the radar (= S1)', 'Change 6D', 'check_E3', false],
-    ['E4', 'Maths', 'Terrain-shadow floor (staircase) — flag BERTA_PERFIL_ESCALONADO', 'Change 6B (flag)', 'check_E4', false],
+    ['E4', 'Maths', 'Terrain-shadow floor (staircase): not applicable, the PREDICT screening already includes the shadow', 'Q1: staircase flag removed', 'check_E4', false],
     ['E5', 'Maths', 'Feet constant 1/3.2808 instead of 0.3048', 'Change 1', 'check_E5', false],
     ['E6', 'Maths', 'W += 0.01 workaround instead of robust crossing classification', 'Change 6C', 'check_E6', false],
     ['E7', 'Maths', 'Capped wall point moved off the range line', 'Change 6A', 'check_E7', false],
     ['E8', 'Maths', 'Cone radius uses a fixed 45° instead of the .rdb cone angle', 'Change 3 (done in af810d4)', 'check_E8', false],
     ['P1', 'Precision', 'Approximate vertex formula (up to 80 m at 250 NM) + 20 m offset', 'Change 6E', 'check_P1', false],
-    ['P2', 'Precision', 'Sphere instead of WGS84 — flag BERTA_ELIPSOIDE_WGS84', 'Change 6E (flag)', 'check_P2', false],
+    ['P2', 'Precision', 'Earth model: 6371 km sphere instead of PREDICT\'s k·R_dir per azimuth and WGS84 positions', 'docs/predict-screening-geometry.md', 'check_P2', false],
     ['S2', 'Speed', 'Full FL1-400 single-radar sweep (profile once per radar, segment rejection)', 'Change 6B-C', 'check_S2', true],
-    ['Q1', 'Open question', 'Confirm what PREDICT screening points are (decides E4)', 'manual', 'check_Q', false],
-    ['Q2', 'Open question', 'Compare one level with a PREDICT export (decides P2, Earth radius)', 'manual', 'check_Q', false],
+    ['Q1', 'Open question', 'What are the PREDICT screening points? (decides E4) — answered', 'manual', 'check_Q', false],
+    ['Q2', 'Open question', 'Which Earth radius and distances does PREDICT use? (decides P2) — answered', 'manual', 'check_Q', false],
     ['Q3', 'Open question', 'Is SASS-C ConeOfSilence an elevation angle or a half-angle from vertical? (E8) — answered', 'manual', 'check_Q', false],
 ];
 $ALIASES = ['E1' => 'M1', 'E2' => 'M5', 'S1' => 'E3', 'S3' => 'X6'];
@@ -235,7 +240,8 @@ function ref_radar(string $ws, string $name, float $forced = -1.0): array {
     $dms = function (string $s): float { preg_match('/(\d+):(\d+):([\d.]+)([NSEW])/', $s, $m); $d = $m[1] + $m[2] / 60 + (float) $m[3] / 3600; return in_array($m[4], ['S', 'W']) ? -$d : $d; };
     $lines = file("$ws/" . preg_replace('#^\./#', '', $v['screening']), FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
     $hdr = implode("\n", array_slice($lines, 0, 12));
-    preg_match('/k_factor\s+(\S+)/', $hdr, $k); preg_match('/TowerHeight\s+(\S+)/', $hdr, $tw); preg_match('/TerrainHeight\s+(\S+)/', $hdr, $te);
+    // anclado a principio de línea: en la cabecera v2 «CentralAngle k_factor» aparece antes que «k_factor <valor>»
+    preg_match('/^k_factor\s+(\S+)/m', $hdr, $k); preg_match('/^TowerHeight\s+(\S+)/m', $hdr, $tw); preg_match('/^TerrainHeight\s+(\S+)/m', $hdr, $te);
     $i = 0; while (!str_starts_with($lines[$i], 'AZIMUTH')) $i++;
     $az = [];
     while ($i < count($lines)) {
@@ -247,26 +253,29 @@ function ref_radar(string $ws, string $name, float $forced = -1.0): array {
     $psr = $name !== $base;
     $range = $forced > 0 ? $forced : (float) ($psr ? $v['primaryMaximumRange'] : $v['secondaryMaximumRange']);
     $lat = $dms($v['radarLatitude']); $lon = $dms($v['radarLongitude']);
-    return ['lat' => deg2rad($lat), 'lon' => deg2rad($lon), 'Rk' => (float) $k[1] * R_TIERRA, 'hA' => (float) $tw[1] + (float) $te[1],
+    // PREDICT: cada acimut sobre una esfera de radio k · R_dir(latitud, acimut) (SRS-ALG-LOS 3.2.2)
+    $Rk = []; foreach ($az as $j => $_) $Rk[$j] = (float) $k[1] * ref_radio_dir(deg2rad($lat), deg2rad($j * 360.0 / count($az)));
+    return ['lat' => deg2rad($lat), 'lon' => deg2rad($lon), 'k' => (float) $k[1], 'Rk' => $Rk, 'hA' => (float) $tw[1] + (float) $te[1],
         'range' => $range, 'az' => $az, 'rdb' => $v];
 }
 
-function ref_cruces(array $r, float $flm, bool $escalonado): array {
-    $Rk = $r['Rk']; $ya = $Rk + $r['hA']; $W2 = ($Rk + $flm) ** 2;
-    $c = (($ya) ** 2 + ($Rk + $flm) ** 2 - ($r['range'] * NM) ** 2) / (2 * $ya * ($Rk + $flm));
-    $alpha = acos(max(-1.0, min(1.0, $c))); $m = tan(M_PI_2 - $alpha);
+/** Radio de curvatura WGS84 en la dirección del acimut (radio direccional de Euler), en metros. */
+function ref_radio_dir(float $lat, float $az): float {
+    $a = 6378137.0; $f = 1 / 298.257223563; $e2 = $f * (2 - $f); $w = 1 - $e2 * sin($lat) ** 2;
+    $M = $a * (1 - $e2) / ($w * sqrt($w)); $N = $a / sqrt($w);
+    return 1 / (cos($az) ** 2 / $M + sin($az) ** 2 / $N);
+}
+
+function ref_cruces(array $r, float $flm): array {
     $out = [];
-    foreach ($r['az'] as $obs) {
-        $pts = [[0.0, $ya]]; $emax = -INF; $h = null;
+    foreach ($r['az'] as $j => $obs) {
+        $Rk = $r['Rk'][$j]; $ya = $Rk + $r['hA']; $W2 = ($Rk + $flm) ** 2;
+        $c = (($ya) ** 2 + ($Rk + $flm) ** 2 - ($r['range'] * NM) ** 2) / (2 * $ya * ($Rk + $flm));
+        $alpha = acos(max(-1.0, min(1.0, $c))); $m = tan(M_PI_2 - $alpha);
+        $pts = [[0.0, $ya]];
         foreach ($obs as [$ang, $alt]) {
             if ($ang > $alpha) break;
-            $rr = $Rk + $alt; $x = $rr * sin($ang); $y = $rr * cos($ang);
-            if ($escalonado) {
-                $e = atan2($y - $ya, $x); if ($e <= $emax) continue;
-                if ($h) { $den = $h[0] * cos($ang) - ($h[1] - $ya) * sin($ang); if ($den != 0.0) { $s = $ya * sin($ang) / $den; $pts[] = [$s * $h[0], $ya + $s * ($h[1] - $ya)]; } }
-                $h = [$x, $y]; $emax = $e;
-            }
-            $pts[] = [$x, $y];
+            $rr = $Rk + $alt; $pts[] = [$rr * sin($ang), $rr * cos($ang)];
         }
         [$xb, $yb] = end($pts);
         if (count($pts) >= 2 && sqrt($xb * $xb + $yb * $yb) - $Rk <= 30000) {
@@ -302,8 +311,12 @@ function ref_intervalos(array $cruces, bool $encima, float $cono = 0.0): array {
     return $res;
 }
 
+/** Posición como la sitúa PREDICT: $d metros sobre la geodésica WGS84 con acimut $az (Vincenty). */
 function ref_destino(float $lat, float $lon, float $d, float $az): array {
-    if (flag('BERTA_ELIPSOIDE_WGS84')) return vincenty($lat, $lon, $d, $az);
+    return vincenty($lat, $lon, $d, $az);
+}
+/** Modelo antiguo de BERTA (esfera de 6.371 km), sólo para comprobar que P2 distingue los dos modelos. */
+function ref_destino_esfera(float $lat, float $lon, float $d, float $az): array {
     $dd = $d / R_TIERRA; $s2 = sin($lat) * cos($dd) + cos($lat) * sin($dd) * cos($az); $lat2 = asin(max(-1.0, min(1.0, $s2)));
     return [rad2deg($lat2), rad2deg($lon + atan2(sin($az) * sin($dd) * cos($lat), cos($dd) - sin($lat) * $s2))];
 }
@@ -333,7 +346,7 @@ function mismatch_below(string $ws, string $sensor, int $fl, int $n, int $seed):
     $polys = kml_polygons($kml);
     $rad = ref_radar($ws, $sensor);
     $flm = $fl * 100 * PIE;
-    $iv = ref_intervalos(ref_cruces($rad, $flm, flag('BERTA_PERFIL_ESCALONADO')), $flm >= $rad['hA']);
+    $iv = ref_intervalos(ref_cruces($rad, $flm), $flm >= $rad['hA']);
     $N = count($iv); $step = 360.0 / $N; $maxd = 1.0; foreach ($iv as $l) foreach ($l as $x) $maxd = max($maxd, $x[1]);
     mt_srand($seed); $bad = 0;
     for ($i = 0; $i < $n; $i++) {
@@ -677,10 +690,12 @@ function check_E3(): array {
 }
 
 function check_E4(): array {
-    $v = code_const('BERTA_PERFIL_ESCALONADO');
-    if ($v === null) return res('OPEN', 'flag BERTA_PERFIL_ESCALONADO not defined');
-    if (!const_used('BERTA_PERFIL_ESCALONADO')) return res('OPEN', "flag defined ($v) but no code reads it yet (needs Change 6B)");
-    return res('MANUAL', "flag implemented, currently $v — turn on/off after Q1 (E3 test honours the flag)");
+    // Q1: el screening de PREDICT ya es el perfil de altura mínima visible, con la sombra aplicada
+    // (SRS-ALG-LOS 3.4.7, 4.1.1.3.1). Escalonarlo otra vez quitaría nodos reales: el flag debe desaparecer.
+    global $ROOT; $usos = [];
+    foreach (glob("$ROOT/*.php") as $f) foreach (file($f) as $i => $l) if (str_contains($l, 'BERTA_PERFIL_ESCALONADO')) $usos[] = basename($f) . ':' . ($i + 1);
+    return $usos ? res('OPEN', 'staircase flag still in the code (' . implode(', ', $usos) . '); not applicable: the PREDICT screening already includes the shadow')
+        : res('FIXED', 'not applicable: the PREDICT screening is already the minimum visible height profile; staircase flag removed');
 }
 
 function check_E5(): array {
@@ -741,7 +756,7 @@ function check_P1(): array {
     if (crashed($r)) return res('ERROR', 'BERTA crashed');
     $polys = kml_polygons((string) mono_kml($ws, 'paracuellos1', 100));
     if (count($polys) !== 1) return res('MANUAL', 'above-radar output is not a single ring; use E3 instead');
-    $rad = ref_radar($ws, 'paracuellos1'); $cr = ref_cruces($rad, 100 * 100 * PIE, flag('BERTA_PERFIL_ESCALONADO'));
+    $rad = ref_radar($ws, 'paracuellos1'); $cr = ref_cruces($rad, 100 * 100 * PIE);
     $N = count($cr); $ref = [];
     foreach ($cr as $j => $l) if (count($l) == 1) $ref[] = ref_destino($rad['lat'], $rad['lon'], $l[0] * NM, deg2rad($j * 360.0 / $N));
     $max = 0.0; $ring = $polys[0][0];
@@ -751,10 +766,48 @@ function check_P1(): array {
 }
 
 function check_P2(): array {
-    $v = code_const('BERTA_ELIPSOIDE_WGS84');
-    if ($v === null) return res('OPEN', 'flag BERTA_ELIPSOIDE_WGS84 not defined');
-    if (!const_used('BERTA_ELIPSOIDE_WGS84')) return res('OPEN', "flag defined ($v) but no code reads it yet (needs Change 6E)");
-    return res('MANUAL', "flag implemented, currently $v — decide after Q2 (E3/P1 tests honour the flag)");
+    // Vértices de sesolles a FL300 (por encima del radar, polígono en estrella) frente al modelo de PREDICT:
+    // distancia = ángulo · k · R_dir(acimut) y posición sobre la geodésica WGS84. Se exige también que estén
+    // lejos del modelo antiguo (esfera de 6.371 km), para que la prueba distinga los dos.
+    $ws = workspace('P2');
+    $r = berta($ws, ['-r', 'sesolles', '-s', '300', '-z', '-f']);
+    if (crashed($r)) return res('ERROR', 'BERTA crashed on sesolles FL300');
+    $polys = kml_polygons((string) mono_kml($ws, 'sesolles', 300));
+    if (count($polys) !== 1) return res('MANUAL', 'sesolles FL300 is not a single ring; cannot compare vertices');
+    $rad = ref_radar($ws, 'sesolles'); $cr = ref_cruces($rad, 300 * 100 * PIE); $N = count($cr);
+    $pred = []; $esf = [];
+    foreach ($cr as $j => $l) if (count($l) == 1) {
+        $az = deg2rad($j * 360.0 / $N);
+        $pred[] = ref_destino($rad['lat'], $rad['lon'], $l[0] * NM, $az);
+        $esf[] = ref_destino_esfera($rad['lat'], $rad['lon'], $l[0] / $rad['Rk'][$j] * $rad['k'] * R_TIERRA * NM, $az);
+    }
+    $near = function (array $v, array $set): float { $b = INF; foreach ($set as $q) $b = min($b, hav($v, $q)); return $b; };
+    $maxP = 0.0; $maxE = 0.0;
+    foreach ($polys[0][0] as $v) { $maxP = max($maxP, $near($v, $pred)); $maxE = max($maxE, $near($v, $esf)); }
+    if ($maxP < 1.0 && $maxE > 100.0) return res('FIXED', sprintf('vertices within %.2f m of the PREDICT model (k·R_dir per azimuth, WGS84); the old 6371 km sphere would be up to %.0f m off', $maxP, $maxE));
+    return res('OPEN', sprintf('vertices up to %.0f m from the PREDICT model (k·R_dir per azimuth, WGS84) and %.0f m from the 6371 km sphere', $maxP, $maxE));
+}
+
+function check_M7(): array {
+    // Un screening versión 2 que no sea EGM96 4/3 debe pararse con E>; sesolles (EGM96 4/3) debe cargar.
+    $ws = workspace('M7', true);
+    $d = "$ws/spain.tsk/radar_data.rbk"; $prof = [];
+    for ($nm = 1; $nm <= 60; $nm++) $prof[] = sprintf(' ( %.12E | %.1f )', $nm * NM / (1.333333 * R_TIERRA), 100.0);
+    $cuerpo = "720\n"; for ($a = 0; $a < 720; $a++) $cuerpo .= "AZIMUTH $a\n" . count($prof) . "\n" . implode("\n", $prof) . "\n";
+    $cab = fn(string $ca, string $hr) => "Site LE_ZV2\nVersion 2\nLongitude -3.5636\nLatitude 40.5183\nCentralAngle $ca\nHeightReference $hr\n" .
+        "k_factor 1.333333\nTowerHeight 20.0\nRange 60.0\nTerrainHeight 100.0\n";
+    $bad = [];
+    foreach (['zwgs' => $cab('k_factor', 'WGS84'), 'z33' => $cab('1', 'EGM96'), 'zok' => $cab('k_factor', 'EGM96')] as $name => $hdr) {
+        file_put_contents("$d/$name.scr", $hdr . $cuerpo);
+        rdb_variant("$d/barajas.rdb", "$d/$name.rdb", ['radarIdentifier' => $name, 'screening' => "./spain.tsk/radar_data.rbk/$name.scr", 'secondaryMaximumRange' => '60']);
+        $r = berta($ws, ['-r', $name, '-s', '50', '-z', '-f']);
+        $err = str_contains($r[2] . $r[1], ' E>');
+        if ($name === 'zok') { if (crashed($r) || $err) $bad[] = 'a valid EGM96 4/3 v2 screening is rejected'; }
+        elseif (!$err || preg_match('/PHP Fatal|Uncaught/', $r[2] . $r[1])) $bad[] = "$name (" . ($name === 'zwgs' ? 'HeightReference WGS84' : 'CentralAngle 1') . ') is not rejected with E>';
+    }
+    $r = berta($ws, ['-r', 'sesolles', '-s', '100', '-z', '-f']);
+    if (crashed($r) || str_contains($r[2], ' E>') || mono_kml($ws, 'sesolles', 100) === null) $bad[] = 'sesolles (v2) does not load or writes no KML';
+    return $bad ? res('OPEN', implode('; ', $bad)) : res('FIXED', 'v2 screenings with HeightReference WGS84 or CentralAngle 1 stop with E>; EGM96 4/3 v2 (sesolles) loads');
 }
 
 function check_S2(): array {

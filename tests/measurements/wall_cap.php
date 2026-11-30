@@ -3,9 +3,10 @@
  * Cuántas veces el tope del muro final mueve el punto fuera de la recta de alcance (E7).
  * Uso: php tests/measurements/wall_cap.php [radar1,...] 2>/dev/null
  * Resultado en la revisión: sólo monflorite (140 de 1800 combinaciones acimut-nivel), sin efecto visible.
+ * Sólo tiene sentido con el código anterior al Cambio 6: la create_muro() actual mantiene el punto sobre la recta.
  */
 require __DIR__.'/bootstrap.php';
-requires('create_muro', 'the wall construction');
+requires('create_matriz_obstaculos', 'the old wall construction, before Change 6');
 // count azimuths/levels where create_muro's yi > yil branch fires (wall point moved off the ray)
 foreach (explode(',', $argv[1] ?? 'paracuellos1,alcolea,canchoblanco,erillas,valdespina,monflorite') as $name) { $r=loadRadar($name); $hits=0; $tot=0; $alpha0=null;
   foreach ([10,100,200,300,400] as $fl) { $flm=$fl*100*BERTA_FEET_TO_METERS; $alpha=calculaAnguloMaximaCobertura($r,$flm); $m=tan(M_PI_2-$alpha);

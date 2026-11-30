@@ -164,6 +164,30 @@ function cargarDatosTerreno($radar, float $forzarAlcance = -1.0)
 			'listaAzimuths' => array(),
 		);
 		$lineaActual = 11; // primera línea donde comienzan los AZIMUT
+
+		// M7: BERTA sólo interpreta el formato «EGM96 – 4/3 Earth model» de PREDICT (SRS-ALG-LOS 4.1.1.3.1,
+		// tabla 2). Con CentralAngle 1 los ángulos están en la esfera 3/3 y con HeightReference WGS84 las
+		// alturas están sobre el elipsoide (en España, unos 50 m por encima del nivel del mar), así que la
+		// cobertura saldría mal sin avisar. Se para en vez de corregirlo.
+		foreach ([4 => 'CentralAngle', 5 => 'HeightReference'] as $linea => $campo) {
+			if (0 !== strpos(trim($contenidoFichero[$linea]), $campo . ' ')) {
+				errorScreening($radar['screening'], $contenidoFichero, $linea, "se esperaba la línea '{$campo} <valor>' de la cabecera versión 2");
+			}
+		}
+		if ('k_factor' !== trim($screening['centralAngle'])) {
+			errorScreening($radar['screening'], $contenidoFichero, 4,
+				"CentralAngle debe ser 'k_factor' (modelo de Tierra 4/3); BERTA no interpreta otros modelos");
+		}
+		if ('EGM96' !== strtoupper(trim($screening['heightReference']))) {
+			errorScreening($radar['screening'], $contenidoFichero, 5,
+				"HeightReference debe ser 'EGM96' (alturas sobre el nivel medio del mar, como los niveles de vuelo)");
+		}
+		// la posición del screening debe ser la del radar: el radio de cada acimut depende de la latitud
+		if (isset($radar['lat'], $radar['lon']) &&
+			(abs($screening['latitude'] - $radar['lat']) > 0.001 || abs($screening['longitude'] - $radar['lon']) > 0.001)) {
+			logger(" N> El screening >{$radar['screening']}< está en lat {$screening['latitude']} lon {$screening['longitude']}" .
+				" y el radar en lat {$radar['lat']} lon {$radar['lon']}: se usa la posición del .rdb");
+		}
 	} else {
 		logger(" D> Procesando fichero screening versión 1");
 		$screening = array(
@@ -258,7 +282,10 @@ function cargarDatosTerreno($radar, float $forzarAlcance = -1.0)
 	} // end for exterior
 
 	logger(" I> Cargado contenido de >" . $radar['screening'] . "< en " . round(microtime(true) - $timer, 3) . "s");
+	// Radio medio aumentado, sólo para estimaciones y herramientas de medida. El cálculo de coberturas usa el
+	// radio de cada acimut, k · R_dir(latitud, acimut), como PREDICT (P2, ver radioDireccionalWGS84()).
 	$screening['radioTerrestreAumentado'] = $screening['k-factor'] * BERTA_RADIO_TERRESTRE;
+	$alcanceScreening = $screening['range'];
 
 	// tenemos tres alcances posibles: el que viene definido en el screening, el definido en el .rdb o uno forzado por línea de comandos
 	// vamos a descartar siempre el que viene en el screening, y usaremos el que viene del .rdb
@@ -272,6 +299,12 @@ function cargarDatosTerreno($radar, float $forzarAlcance = -1.0)
 		$radar['range'] = $radar['secondaryMaximumRange'];
 		logger(" I> El alcance definido en el fichero del radar es {$radar['range']}NM / " .
 			$radar['range'] * BERTA_MILLA_NAUTICA_EN_METROS . "m");
+	}
+	// PREDICT corta el perfil con un muro vertical en su propio alcance oblicuo (SRS-ALG-LOS 3.6): si el del .rdb
+	// es mayor, más allá de ese alcance no habrá cobertura. Los screenings antiguos traen Range 0.
+	if ($forzarAlcance <= 0 && $alcanceScreening > 0 && abs($alcanceScreening - (float) $radar['range']) > 0.01) {
+		logger(" N> El screening >{$radar['screening']}< se calculó con un alcance de {$alcanceScreening}NM" .
+			" y el .rdb define {$radar['range']}NM");
 	}
 	$screening['range'] = $radar['range'];
 	$radar['screening_file'] = $radar['screening'];

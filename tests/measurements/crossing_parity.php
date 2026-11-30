@@ -12,13 +12,13 @@ $feet = (float)($argv[2] ?? BERTA_FEET_TO_METERS);
 foreach (explode(',', $argv[1] ?? 'paracuellos1,paracuellos2,alcolea,barajas,canchoblanco,erillas,monflorite,valdespina,valladolid') as $name) {
   $r = loadRadar($name); $Rk=$r['screening']['radioTerrestreAumentado'];
   $hA=$r['screening']['towerHeight']+$r['screening']['terrainHeight'];
-  $perfil = fx_perfil($r, false);
+  $perfil = fx_perfil($r); $Rks = fx_radios($r);
   $badOld=0; $badNew=0; $flsOld=[]; $flsNew=[];
   for ($fl=1; $fl<=400; $fl++) {
     $flm=$fl*100*$feet; $above = $flm >= $hA;
     $mo=create_matriz_obstaculos($r,$flm); $mx=0;
     $old=create_matriz_intersecciones($r,$mo,$flm+$Rk+0.01,$mx);
-    $new=fx_intersecciones(fx_obstaculos($r,$perfil,$flm), $flm+$Rk, $Rk);
+    $new=fx_intersecciones(fx_obstaculos($r,$perfil,$flm), $flm, $Rks);
     foreach ($old as $l) if ((count($l)%2==1) !== $above) { $badOld++; $flsOld[$fl]=1; }
     foreach ($new as $l) if ((count($l)%2==1) !== $above) { $badNew++; $flsNew[$fl]=1; }
   }

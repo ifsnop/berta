@@ -11,8 +11,8 @@ requires('calcula_cruces', 'added by Change 6C');
 function inside(array $rings, float $la, float $lo): bool { $in=false; foreach ($rings as $ring) if (pointInPolygon($la,$lo,$ring,count($ring))) $in=!$in; return $in; }
 // 1) calcula_cruces == fx reference crossings, all radars, FL1..400
 $radars = explode(',', $argv[1] ?? 'paracuellos1,paracuellos2,alcolea,barajas,canchoblanco,erillas,monflorite,valdespina,valladolid'); $diff=0; $parity=0; $n=0;
-foreach ($radars as $name) { $r=loadRadar($name); $Rk=$r['screening']['radioTerrestreAumentado']; $hA=$r['screening']['towerHeight']+$r['screening']['terrainHeight']; $pf=fx_perfil($r,false);
-  for ($fl=1;$fl<=400;$fl++) { $flm=$fl*100*BERTA_FEET_TO_METERS; $a=calcula_cruces($r,$flm); $b=fx_intersecciones(fx_obstaculos($r,$pf,$flm),$flm+$Rk,$Rk);
+foreach ($radars as $name) { $r=loadRadar($name); $Rk=$r['screening']['radioTerrestreAumentado']; $hA=$r['screening']['towerHeight']+$r['screening']['terrainHeight']; $pf=fx_perfil($r); $Rks=fx_radios($r);
+  for ($fl=1;$fl<=400;$fl++) { $flm=$fl*100*BERTA_FEET_TO_METERS; $a=calcula_cruces($r,$flm); $b=fx_intersecciones(fx_obstaculos($r,$pf,$flm),$flm,$Rks);
     foreach ($a as $az=>$l) { $n++; if (count($l)!=count($b[$az])) $diff++; else foreach ($l as $i=>$v) if (abs($v-$b[$az][$i])>1e-9) { $diff++; break; } if ((count($l)%2==1)!==($flm>=$hA)) $parity++; } } }
 printf("1) crossings: %d radar-azimuth-levels, %d differ from prototype, %d parity errors\n", $n, $diff, $parity);
 // 2) polygons vs ground truth (intervals) by point sampling

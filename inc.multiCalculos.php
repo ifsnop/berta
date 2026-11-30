@@ -123,144 +123,39 @@ function multicobertura(array &$coberturas, int $fl, array $calculoMode): false|
     $flWithPad = str_pad((string) $fl, 3, "0", STR_PAD_LEFT);
     $radarWithFl = implode(',', $sensores) . "-" . $flWithPad;
 
+	// celdas = zonas cubiertas exactamente por un conjunto de radares, más la unión de todos
+	$refinado = multi_refinamiento($mr_polygons, $flWithPad);
+
 	logger(" I> Creando cobertura única/suma");
-	$normalized = create_unica($mr_polygons, implode(',', $sensores), $flWithPad);
-	$kml = KML_normalized2KML($normalized, 0, $sensores, $fl);
-	$kml = KML_create_folder('unica', $kml);
-		
+	$normalized = KML_normalizePolygonsForKML($refinado['union']->getArray());
+	$kml_unica = KML_normalized2KML($normalized, 0, $sensores, $fl);
+	$kml_unica = KML_create_folder('unica', $kml_unica);
+
 	// si se selecciona única, sólo se genera la única y se vuelve.
 	if (isset($calculoMode['multiradar_unica']) && true === $calculoMode['multiradar_unica']) {
-		return $kml;
+		return $kml_unica;
 	}
 
-	$vsr = array(); // variaciones sin repetición
-	$vsr_count = 0;
-	for ($i = 1; $i <= count($sensores); $i++) {
-		$combinations = new Combinations($sensores);
-		$vsr[$i] = $combinations->getCombinations($i, false);
-		$vsr_count += count($vsr[$i]);
+	// agrupar las celdas por número de radares que las cubren (mono, doble, triple...)
+	$celdas_por_nivel = array();
+	foreach ($refinado['celdas'] as $nombre_grupo_sensores => $poligono) {
+		$celdas_por_nivel[count(explode(',', $nombre_grupo_sensores))][$nombre_grupo_sensores] = $poligono;
 	}
-	logger(" D> " . $vsr_count . " estructuras generadas en " . round(microtime(true) - $timer, 3) . " segundos");
+	ksort($celdas_por_nivel);
 
-	$sensores_interseccion_cache = array();
-	$sensores_suma_cache = array();
-
-	// cacheo de intersecciones y sumas
-	$ret = populate_cache($vsr, $vsr_count, $mr_polygons, $sensores_interseccion_cache, $sensores_suma_cache, $flWithPad);
-
-	logger(" D> count sensores_suma_cache: " . implode(',', array_keys($sensores_suma_cache)));
-	logger(" D> count sensores_interseccion_cache: " . implode(',', array_keys($sensores_interseccion_cache)));
-
-	// ejecución
-	$count = 1;
-	foreach ($vsr as $numero_solape => $grupo_solape) { // numero_solape = 1, 2, 3...
-		// $grupo_solape en la primera iteración serán los sensores individuales
-		if ($numero_solape >= count($coverageNames)) {
-			$coverageNames_fixed = "de más de {$numero_solape}";
-		} else {
-			$coverageNames_fixed = $coverageNames[$numero_solape];
+	foreach ($celdas_por_nivel as $numero_solape => $celdas) {
+		$coverageNames_fixed = ($numero_solape >= count($coverageNames)) ? "de más de {$numero_solape}" : $coverageNames[$numero_solape];
+		logger(" N> == Cobertura $coverageNames_fixed: " . count($celdas) . " zonas");
+		ksort($celdas);
+		foreach ($celdas as $nombre_grupo_sensores => $poligono) {
+			$normalized = KML_normalizePolygonsForKML($poligono->getArray());
+			$coverages_per_level_KML[$numero_solape][$nombre_grupo_sensores] =
+				KML_normalized2KML($normalized, $numero_solape, explode(',', $nombre_grupo_sensores), $fl);
 		}
-		logger(" N> == Calculando cobertura $coverageNames_fixed"); // mono, doble, triple, etc...
-		$coverages_per_level_KML[$numero_solape] = array();
-		$mr_polygons[$numero_solape] = array();
-	
-		foreach ($grupo_solape as $grupo_sensores) { // primera iteración, sensores individuales
-
-			logger(" V> $count/$vsr_count");
-			$count++;
-
-			// extraemos los sensores que van a intervenir en esta iteración
-			// mono cobertura del primer radar es el primer radar menos todos los demás
-			//$count_grupo_sensores = count($grupo_sensores);
-			$nombre_grupo_sensores = implode(',', $grupo_sensores);
-			$nombre_grupo_sensores_interseccion = implode('^', $grupo_sensores);
-			$grupo_sensores_suma = array_values(array_diff($sensores, $grupo_sensores));
-			// $count_grupo_sensores_suma = count($grupo_sensores_suma);
-			$nombre_grupo_sensores_suma = implode('+', $grupo_sensores_suma);
-
-			/** @var MR\Polygon $result_interseccion */
-			if ( !isset($sensores_interseccion_cache[$nombre_grupo_sensores_interseccion]) ) {
-				logger(" N> Intersección no existe, no hay resultado. Se buscó {$nombre_grupo_sensores_interseccion}");
-				continue;
-			}
-			$result_interseccion =  $sensores_interseccion_cache[$nombre_grupo_sensores_interseccion];
-			logger(" V> Intersección: $nombre_grupo_sensores_interseccion Polygon_count: " . ($result_interseccion !== false ? $result_interseccion->numPoints : 0));
-			if (0 == $result_interseccion->numPoints) {
-				logger(" N> Intersección vacia, no hay resultado. Se buscó: {$nombre_grupo_sensores_interseccion}");
-				continue;
-			}
-
-			/** @var MR\Polygon|bool $result_suma */
-			$result_suma = false;
-			if (isset($sensores_suma_cache[$nombre_grupo_sensores_suma])) {
-				$result_suma = $sensores_suma_cache[$nombre_grupo_sensores_suma];
-				logger(" D> Suma: $nombre_grupo_sensores_suma Polygon_count: " . ($result_suma !== false ? $result_suma->numPoints : 0));
-			} else {
-				logger(" D> Suma no existe, no hay resultado. Se buscó: {$nombre_grupo_sensores_suma}");
-				// pero no es un error
-			}
-
-			// ahora calculamos la diferencia de intersección - suma (para sacar la cobertura sólo del tipo $numero_solape)
-			$timer_difference = microtime(true);
-			/** @var MR\Polygon|bool $result_resta */
-			$result_resta = false;
-			if (false === $result_suma) {
-				$result_resta = $result_interseccion;
-			} else {
-				logger(" D> Calculando diferencia: {$nombre_grupo_sensores_interseccion} - {$nombre_grupo_sensores_suma}");
-				// $nombre_grupo_sensores_interseccion
-				// $nombre_grupo_sensores_suma
-				// CACHE AQUI
-				// $result_resta = MR\Algorithm::difference(
-				//	$result_interseccion,
-				//	$result_suma
-				//);
-				$result_resta = cache_operation($result_interseccion, $result_suma, "{$nombre_grupo_sensores_interseccion} - {$nombre_grupo_sensores_suma}", 'difference', $flWithPad);
-			}
-			logger(" D> Tiempo de resta: " . round(microtime(true) - $timer_difference, 3) . " segundos");
-
-			if ( false === $result_resta || 0 == $result_resta->numPoints ) {
-				logger(" V> Resta vacía, no hay resultado");
-				continue;
-			}
-			
-			// en mr_polygons guardamos para cada nivel de cobertura (mono, doble, triple) todos los polígonos que forman
-			// ese nivel
-			logger(" D> Polígono resultante: " . $result_resta->numPoints . " nivel: {$numero_solape}");
-			$mr_polygons[$numero_solape][$nombre_grupo_sensores_interseccion . "-" . $nombre_grupo_sensores_suma] = $result_resta;
-			$normalized = KML_normalizePolygonsForKML($result_resta->getArray());
-			$kml = KML_normalized2KML($normalized, $numero_solape , $grupo_sensores, $fl);
-
-			logger(" D> Calculada: nivel {$numero_solape} {$nombre_grupo_sensores} => {$nombre_grupo_sensores_interseccion} - ( {$nombre_grupo_sensores_suma} )");
-			// guardamos el kml para luego juntarlo en uno global, que contenga todos los niveles de cobertura
-			// y todos los radares
-			if (false !== $kml) {
-				$coverages_per_level_KML[$numero_solape][$nombre_grupo_sensores] = $kml;
-				// print json_encode(array_keys($coverages_per_level_KML[$numero_solape])) . PHP_EOL;
-				// print_r($coverages_per_level_KML[$numero_solape][$nombre_grupo_radares]);
-			}
-			/*
-			if ( $numero_solape==3) {
-				print json_encode($normalized);
-				print $kml . PHP_EOL;
-				exit(0);
-			}
-			*/
-		}
-
-	 	// sumar todos los polígonos de este nivel para generar un polígono único que represente la cobertura de este nivel
-		if ( !isset($mr_polygons[$numero_solape]) || (count($mr_polygons[$numero_solape]) < 1) ) {
-			logger(" D> No hay polígonos para el nivel {$numero_solape}, no se genera cobertura unificada");
-			continue;
-		}
-		// print_r($mr_polygons);
-		// print "numero_solape: $numero_solape" . PHP_EOL;
-		// print "count: " . count($mr_polygons[$numero_solape]) . PHP_EOL;
-		// print "listado: " . implode(',', array_keys($mr_polygons[$numero_solape])) . PHP_EOL;
-		$normalized = create_unica($mr_polygons[$numero_solape], (string) $numero_solape, $flWithPad);
-		$kml = KML_normalized2KML($normalized, $numero_solape, [(string)$numero_solape], $fl);
-		$union_coverage_per_level_KML[$numero_solape] = $kml;
-
+		// polígono único del nivel: las celdas de un mismo nivel no se solapan
+		$union_nivel = (1 == count($celdas)) ? reset($celdas) : MR\Algorithm::unionMany(array_values($celdas));
+		$normalized = KML_normalizePolygonsForKML($union_nivel->getArray());
+		$union_coverage_per_level_KML[$numero_solape] = KML_normalized2KML($normalized, $numero_solape, [(string) $numero_solape], $fl);
 	}
 
 	// Estructura para meter los kml de los polígonos en carpetas
@@ -285,7 +180,6 @@ function multicobertura(array &$coberturas, int $fl, array $calculoMode): false|
 	foreach ($coverages_per_level_KML as $numero_solape => $solapes) {
 		$kml_per_level = ""; // para cada tipo (mono, doble, triple) guardamos todos los kml
 		foreach($solapes as $nombre_grupos_radares => $kml_group) {
-			print "\t" . $nombre_grupos_radares . PHP_EOL;
 			$kml_per_level .= $kml_group;
 		}
 		if ( !empty($kml_per_level) ) {
@@ -294,7 +188,7 @@ function multicobertura(array &$coberturas, int $fl, array $calculoMode): false|
 		}
 	}
 
-	$kml = KML_create_folder('multiradar-directa', $kml_directa);
+	$kml = $kml_unica . KML_create_folder('multiradar-directa', $kml_directa);
 
 	// multiradar-inversa: por ejemplo, todas las coberturas en las que esté paracuellos1 ordenadas por niveles
  	$kml_inversa = "";
@@ -467,4 +361,70 @@ function cache_operation(array|MR\Polygon $polygon1, ?MR\Polygon $polygon2, stri
 	crearCarpetaResultados($pathname);
 	file_put_contents($filename, serialize($result));
 	return $result;
+}
+
+/**
+ * Cobertura multiradar por refinamiento incremental.
+ * Al añadir el radar S, cada celda P se parte en P∩S (pasa a tener S) y P−S (se queda igual), y se añade
+ * S−(unión de los anteriores). Las celdas vacías se descartan, así que el trabajo depende del número de zonas
+ * de solape que existen y no de las 2^N−1 combinaciones de radares.
+ * El resultado se guarda en disco con una clave que incluye el nivel de vuelo, los radares y el contenido de
+ * sus polígonos, de modo que un cambio en cualquier cobertura monoradar invalida la caché.
+ *
+ * @param array<string, MR\Polygon> $mr_polygons polígono de cada sensor
+ * @return array{celdas: array<string, MR\Polygon>, union: MR\Polygon} celdas: "a,b" => zona cubierta exactamente por a y b
+ */
+function multi_refinamiento(array $mr_polygons, string $flWithPad): array
+{
+	ksort($mr_polygons);
+	$clave = sha1($flWithPad . '|' . implode(',', array_keys($mr_polygons)) . '|' . serialize($mr_polygons));
+	$ruta = "cache" . DIRECTORY_SEPARATOR . "multi" . DIRECTORY_SEPARATOR . $clave[0] . $clave[1] . DIRECTORY_SEPARATOR;
+	$fichero = $ruta . $clave . ".ser";
+	if (is_file($fichero)) {
+		$cacheado = unserialize(
+			(string) file_get_contents($fichero),
+			['allowed_classes' => [MR\Polygon::class, MR\Point::class]]
+		);
+		if (is_array($cacheado) && isset($cacheado['celdas'], $cacheado['union'])) {
+			logger(" D> Multicobertura recuperada de la caché {$fichero}");
+			return $cacheado;
+		}
+	}
+
+	$timer = microtime(true);
+	$operaciones = 0;
+	$celdas = array();
+	$union = null;
+	foreach ($mr_polygons as $sensor => $S) {
+		$nuevas = array();
+		foreach ($celdas as $nombre => $P) {
+			$interseccion = MR\Algorithm::intersect($P, $S); $operaciones++;
+			if ($interseccion->numPoints > 0) {
+				$nuevas[$nombre . ',' . $sensor] = $interseccion;
+				$resta = MR\Algorithm::difference($P, $S); $operaciones++;
+				if ($resta->numPoints > 0) {
+					$nuevas[$nombre] = $resta;
+				}
+			} else {
+				$nuevas[$nombre] = $P; // S no toca esta celda
+			}
+		}
+		if (null === $union) {
+			$solo = $S;
+			$union = $S;
+		} else {
+			$solo = MR\Algorithm::difference($S, $union); $operaciones++;
+			$union = MR\Algorithm::union($union, $S); $operaciones++;
+		}
+		if ($solo->numPoints > 0) {
+			$nuevas[$sensor] = $solo;
+		}
+		$celdas = $nuevas;
+	}
+	logger(" V> Refinamiento multiradar: " . count($celdas) . " zonas, {$operaciones} operaciones, " . round(microtime(true) - $timer, 3) . "s");
+
+	$resultado = array('celdas' => $celdas, 'union' => $union);
+	crearCarpetaResultados($ruta);
+	file_put_contents($fichero, serialize($resultado));
+	return $resultado;
 }

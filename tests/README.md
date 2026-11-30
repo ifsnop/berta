@@ -22,12 +22,13 @@ php tests/verify_fixes.php --list     # sólo la lista
 
 ## 2. Implementación de referencia: `prototype/`
 
-- `reference.php`: las funciones `fx_*` con las que se midió todo (cruces robustos, perfil escalonado,
-  contorno por intervalos, problema directo exacto, multiradar por refinamiento…). Son independientes del
-  código de BERTA, para poder compararlo con ellas.
-- `proposed-fixes.patch`: sólo los cambios propuestos que siguen pendientes (5a, 6, 7 y 8), contra el código
-  actual; se aplica con `git apply tests/prototype/proposed-fixes.patch`. Los ya aplicados están en sus
-  commits (ver «Pending changes» y «Resolved» en `ISSUES.md`).
+- `reference.php`: las funciones `fx_*` con las que se midió todo (cruces robustos, contorno por intervalos,
+  problema directo, multiradar por refinamiento…). Son independientes del código de BERTA, para poder
+  compararlo con ellas, y usan la misma geometría que PREDICT: cada acimut sobre una esfera de radio
+  k · R_dir y posiciones sobre WGS84 (`docs/predict-screening-geometry.md`).
+
+Todos los cambios propuestos en la revisión están ya aplicados; cada uno está en su commit (ver «Resolved»
+en `ISSUES.md`).
 
 ## 3. Mediciones: `measurements/`
 
@@ -39,11 +40,10 @@ BERTA sale por STDERR, así que conviene añadir `2>/dev/null`. Con `BERTA_WORK=
 | --- | --- | --- |
 | `vertex_accuracy.php` | Error de la fórmula de vértices actual frente a la esfera exacta | P1, M4 |
 | `precision_wgs84.php` | Posiciones frente a WGS84 (Vincenty), radio de Euler, coste por vértice | P1, P2 |
-| `vertex_cost.php` | Coste por vértice de cada fórmula; tamaño del perfil escalonado | P1, P2, E4 |
+| `vertex_cost.php` | Coste por vértice de cada fórmula | P1, P2 |
 | `range_psr_nan.php` | Alcance del PSR, `-m`, ángulo cuando el alcance no llega al nivel | M1, M5 |
 | `above_radar_area.php` | Área por encima del radar frente a una referencia con sombras | L1 |
-| `screening_profile.php` | Si el screening es un perfil de horizonte y si el último punto es el más alto | E4, muro |
-| `staircase_area.php` | Cambio de área con el suelo escalonado | E4 |
+| `screening_profile.php` | Si el screening es un perfil de horizonte y si el último punto es el más alto | Q1, muro |
 | `wall_cap.php` | Veces que el tope del muro saca el punto de la recta | E7 |
 | `crossing_parity.php` | Paridad de cruces en FL1–400, código actual frente a cruces robustos | E5, E6 |
 | `stage_timings.php` | Tiempo de cada etapa del cálculo monoradar | S1 |
@@ -54,7 +54,7 @@ BERTA sale por STDERR, así que conviene añadir `2>/dev/null`. Con `BERTA_WORK=
 | `multi_levels_sampling.php` | Por muestreo, que cada punto caiga en la capa multiradar correcta del KML | X1, X2 |
 | `patched_vs_prototype.php` | Código de los Cambios 6–8 frente a la referencia | Cambio 6 |
 
-Algunos scripts comparan con funciones del código actual que el Cambio 6 sustituirá
-(`calcula_vertices_interseccion`, `create_matriz_obstaculos`, `create_poligonos_cobertura`…).
-Cuando esas funciones ya no existan, el script lo indica con `SKIPPED` en lugar de fallar.
-`patched_vs_prototype.php` hace lo contrario: sólo funciona cuando el Cambio 6 está aplicado.
+Algunos scripts comparan con funciones del código anterior al Cambio 6 (`calcula_vertices_interseccion`,
+`create_matriz_obstaculos`, `create_poligonos_cobertura`…). Como ese código ya no existe, lo indican con
+`SKIPPED` en lugar de fallar; siguen sirviendo para medir una copia antigua con `BERTA_WORK=/otra/copia`.
+`patched_vs_prototype.php`, `sweep_speed.php`, `outline_tracing.php` y `sweep_calculosfl.php` miden el código actual.

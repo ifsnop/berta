@@ -5,23 +5,17 @@ ini_set('display_errors', 1);
 ini_set('memory_limit', '5G');
 
 // DEFINICIÓN DE CONSTANTES
-const BERTA_RADIO_TERRESTRE = 6371000.0;
+const BERTA_RADIO_TERRESTRE = 6371000.0; // radio medio; sólo para estimaciones: el cálculo usa k·R_dir por acimut (P2)
 const BERTA_MILLA_NAUTICA_EN_METROS = 1852.0; // metros equivalentes a 1 milla nautica
 const BERTA_GUARDAR_POR_NIVEL = 0; // puntero para el array de resultados
 const BERTA_GUARDAR_POR_RADAR = 1; // puntero para el array de resultados
 const BERTA_MAX_WALL_HEIGHT = 32714.4; // máxima altitud de la pared que marca final de cobertura
 const BERTA_FEET_TO_METERS = 0.3048; // pie internacional (antes 0.30480370641307 = 1/3.2808)
 const BERTA_RAMER_DOUGLAS_PEUCKER_PRECISION = 0.000001;
-// El suelo de visibilidad entre puntos del screening sigue la línea de visión más alta hasta ese punto
-// (máximo acumulado del ángulo de elevación). Activar tras confirmar la semántica del screening de PREDICT.
-const BERTA_PERFIL_ESCALONADO = false;
-// Posiciones sobre el elipsoide WGS84 (Vincenty) en lugar de una esfera de radio BERTA_RADIO_TERRESTRE.
-// Activar tras confirmar contra una cobertura exportada de PREDICT.
-const BERTA_ELIPSOIDE_WGS84 = false;
 const BERTA_SUBDIVISION_RADIAL_NM = 10.0; // longitud máxima de un lado radial antes de subdividirlo (NM)
 // Versión del formato y del cálculo de la caché monoradar: incrementarla cuando cambie el cálculo de
 // coberturas invalida todas las cachés existentes (forma parte de la firma, ver firmaCacheMono()).
-const BERTA_VERSION_CACHE = 1;
+const BERTA_VERSION_CACHE = 2;
 
 // INCLUSIÓN DE FICHEROS
 require_once('inc.cargarScreening.php');

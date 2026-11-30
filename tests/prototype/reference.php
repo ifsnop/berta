@@ -4,15 +4,18 @@
  *
  * Son las funciones con las que se midió todo lo que aparece en ISSUES.md,
  * escritas de forma independiente al código de BERTA para poder compararlo con ellas. El código
- * propuesto para BERTA (Cambios 6-8, tests/prototype/proposed-fixes.patch) se derivó de aquí y se
- * comprobó contra estas funciones (tests/measurements/patched_vs_prototype.php).
+ * de los Cambios 6-8 (ya aplicados en BERTA) se derivó de aquí y se comprueba contra estas funciones
+ * (tests/measurements/patched_vs_prototype.php).
  *
+ * Geometría de PREDICT (P2, docs/predict-screening-geometry.md): cada acimut sobre su propia esfera de radio
+ * k · R_dir(latitud, acimut) (fx_radios) y posiciones sobre la geodésica WGS84 (vincenty() de bootstrap.php).
+ *
+ *   fx_radios                  radio de la esfera de cada acimut, k · R_dir (P2)
  *   fx_anguloMaximaCobertura   ángulo de máxima cobertura con acos limitado (E2)
- *   fx_perfil                  perfil cartesiano por acimut, independiente del FL; con $staircase el suelo
- *                              sigue la línea de visión más alta (E4)
+ *   fx_perfil                  perfil cartesiano por acimut, independiente del FL
  *   fx_obstaculos              recorte al alcance + muro final, con el punto tope sobre la recta (E7)
  *   fx_intersecciones          cruces robustos: un signo por vértice, sin W += 0.01 (E6)
- *   fx_destino                 problema directo exacto sobre la esfera (P1)
+ *   fx_destino                 problema directo exacto sobre una esfera (P1; sólo para medir errores)
  *   fx_bandas / fx_intervalos  contorno trazado desde los intervalos por acimut, sin unión de polígonos (E3, S1)
  *   fx_multi_refine            multiradar por refinamiento incremental (S3)
  *   fx_prep_segmentos / fx_intersecciones_rapido   descarte rápido de segmentos (S2)
@@ -22,9 +25,17 @@
 declare(strict_types=1);
 // ---- Proposed fixes (prefixed fx_) ----
 
-/** Max coverage angle, clamped (no NaN). Range in NM. */
-function fx_anguloMaximaCobertura(array $radar, float $flm): float {
-    $Rk = $radar['screening']['radioTerrestreAumentado'];
+/** Radius of each azimuth's sphere, k * R_dir(radar latitude, azimuth): PREDICT's model (SRS-ALG-LOS 3.2.2). */
+function fx_radios(array $radar): array {
+    $k = $radar['screening']['k-factor']; $n = count($radar['screening']['listaAzimuths']); $out = [];
+    $f = 1 / 298.257223563; $e2 = $f * (2 - $f); $w = 1 - $e2 * sin($radar['lat_rad']) ** 2;
+    $M = 6378137.0 * (1 - $e2) / ($w * sqrt($w)); $N = 6378137.0 / sqrt($w); // meridian and prime-vertical radii
+    foreach (array_keys($radar['screening']['listaAzimuths']) as $az) { $a = deg2rad($az * 360.0 / $n); $out[$az] = $k * (1.0 / (cos($a) ** 2 / $M + sin($a) ** 2 / $N)); }
+    return $out;
+}
+
+/** Max coverage angle, clamped (no NaN). Range in NM (slant). $Rk: radius of the azimuth's sphere. */
+function fx_anguloMaximaCobertura(array $radar, float $flm, float $Rk): float {
     $a = $radar['screening']['towerHeight'] + $radar['screening']['terrainHeight'] + $Rk;
     $b = $Rk + $flm;
     $c = $radar['range'] * BERTA_MILLA_NAUTICA_EN_METROS;
@@ -32,27 +43,17 @@ function fx_anguloMaximaCobertura(array $radar, float $flm): float {
     return acos(max(-1.0, min(1.0, $cos)));
 }
 
-/** Per-radar, FL-independent Cartesian profile. $staircase: floor between horizon points follows the ray (running max elevation). */
-function fx_perfil(array $radar, bool $staircase): array {
-    $Rk = $radar['screening']['radioTerrestreAumentado'];
-    $ya = $Rk + $radar['screening']['towerHeight'] + $radar['screening']['terrainHeight'];
+/** Per-radar, FL-independent Cartesian profile, each azimuth on its own sphere (fx_radios). Nodes used as given:
+ *  the PREDICT screening is already the minimum visible height profile (SRS-ALG-LOS 3.4.7). */
+function fx_perfil(array $radar): array {
+    $Rks = fx_radios($radar); $h0 = $radar['screening']['towerHeight'] + $radar['screening']['terrainHeight'];
     $out = [];
     foreach ($radar['screening']['listaAzimuths'] as $az => $obs) {
-        $pts = [[0.0, $ya, 0.0]]; // x, y, central angle
-        $hx = null; $hy = null; $emax = -INF;
+        $Rk = $Rks[$az]; $pts = [[0.0, $Rk + $h0, 0.0]]; // x, y, central angle
         foreach ($obs as $k => $o) {
             if ($k == 0) continue; // radar itself
             $r = $Rk + $o['altura']; $ang = $o['angulo'];
-            $x = $r * sin($ang); $y = $r * cos($ang);
-            if (!$staircase) { $pts[] = [$x, $y, $ang]; continue; }
-            $e = atan2($y - $ya, $x);
-            if ($e <= $emax) continue;               // hidden behind current horizon: floor is the ray
-            if ($hx !== null) {                       // corner: current horizon ray evaluated at this point's central angle
-                // ray: (0,ya) + s*(hx, hy-ya); radial line at angle ang: x*cos(ang) - y*sin(ang) = 0
-                $den = $hx*cos($ang) - ($hy-$ya)*sin($ang);
-                if ($den != 0.0) { $s = ($ya*sin($ang)) / $den; $pts[] = [$s*$hx, $ya + $s*($hy-$ya), $ang]; }
-            }
-            $pts[] = [$x, $y, $ang]; $hx = $x; $hy = $y; $emax = $e;
+            $pts[] = [$r * sin($ang), $r * cos($ang), $ang];
         }
         $out[$az] = $pts;
     }
@@ -61,11 +62,10 @@ function fx_perfil(array $radar, bool $staircase): array {
 
 /** Truncate the profile at alpha_max and add the wall (same model as create_matriz_obstaculos, with the yil fix). */
 function fx_obstaculos(array $radar, array $perfil, float $flm): array {
-    $Rk = $radar['screening']['radioTerrestreAumentado'];
-    $alpha = fx_anguloMaximaCobertura($radar, $flm);
-    $m = tan(M_PI_2 - $alpha);
+    $Rks = fx_radios($radar);
     $out = [];
     foreach ($perfil as $az => $pts) {
+        $Rk = $Rks[$az]; $alpha = fx_anguloMaximaCobertura($radar, $flm, $Rk); $m = tan(M_PI_2 - $alpha);
         $ya = $pts[0][1]; $res = [];
         $last = null;
         foreach ($pts as $p) { if ($p[2] > $alpha) break; $res[] = [$p[0], $p[1]]; $last = $p; }
@@ -89,10 +89,12 @@ function fx_obstaculos(array $radar, array $perfil, float $flm): array {
     return $out;
 }
 
-/** Robust segment/circle crossings: classify endpoints (inside = f<0), no epsilon, no W+0.01, parity guaranteed. */
-function fx_intersecciones(array $mo, float $W, float $Rk): array {
-    $W2 = $W*$W; $out = [];
+/** Robust segment/circle crossings: classify endpoints (inside = f<0), no epsilon, no W+0.01, parity guaranteed.
+ *  $Rks: radius of each azimuth's sphere (fx_radios); the FL circle has radius Rk + $flm. Distances in NM over the ground. */
+function fx_intersecciones(array $mo, float $flm, array $Rks): array {
+    $out = [];
     foreach ($mo as $az => $pts) {
+        $Rk = $Rks[$az]; $W = $Rk + $flm; $W2 = $W*$W;
         $res = []; $n = count($pts);
         $f = []; foreach ($pts as $k => $p) $f[$k] = $p[0]*$p[0] + $p[1]*$p[1] - $W2; // one sign per vertex
         for ($k = 0; $k < $n-1; $k++) {
@@ -191,7 +193,7 @@ function fx_bandas(array $radar, array $intervals, float $maxRadialStepNm = 10.0
     $cache = [];
     $toLL = function (int $k, float $r) use ($lat, $lon, $step, &$cache) {
         $key = $k . '|' . $r; if (isset($cache[$key])) return $cache[$key];
-        return $cache[$key] = ($r <= 0.0) ? [rad2deg($lat), rad2deg($lon)] : fx_destino($lat, $lon, $r * BERTA_MILLA_NAUTICA_EN_METROS, deg2rad($k * $step - $step / 2));
+        return $cache[$key] = ($r <= 0.0) ? [rad2deg($lat), rad2deg($lon)] : vincenty(rad2deg($lat), rad2deg($lon), $r * BERTA_MILLA_NAUTICA_EN_METROS, deg2rad($k * $step - $step / 2));
     };
     foreach ($rings as $ring) {
         $poly = []; $n = count($ring);
@@ -268,10 +270,10 @@ function fx_prep_segmentos(array $perfil): array {
 
 /** Same result as fx_intersecciones(fx_obstaculos(...)) but skips profile segments that cannot touch the FL circle. */
 function fx_intersecciones_rapido(array $radar, array $perfil, array $prep, float $flm): array {
-    $Rk = $radar['screening']['radioTerrestreAumentado']; $W = $Rk + $flm; $W2 = $W*$W;
-    $alpha = fx_anguloMaximaCobertura($radar, $flm);
+    $Rks = fx_radios($radar);
     $res = [];
     foreach ($perfil as $az => $pts) {
+        $Rk = $Rks[$az]; $W = $Rk + $flm; $W2 = $W*$W; $alpha = fx_anguloMaximaCobertura($radar, $flm, $Rk);
         [$r2, $min2] = $prep[$az];
         // truncation index (profile points within alpha)
         $n = 0; foreach ($pts as $p) { if ($p[2] > $alpha) break; $n++; }
@@ -284,11 +286,11 @@ function fx_intersecciones_rapido(array $radar, array $perfil, array $prep, floa
         }
         // crossings of the candidate segments, then the wall tail from the generic routine
         $list = [];
-        foreach ($cand as $k) { $seg = fx_intersecciones([0 => [[$pts[$k][0],$pts[$k][1]],[$pts[$k+1][0],$pts[$k+1][1]]]], $W, $Rk); foreach ($seg[0] as $d) $list[] = $d; }
+        foreach ($cand as $k) { $seg = fx_intersecciones([0 => [[$pts[$k][0],$pts[$k][1]],[$pts[$k+1][0],$pts[$k+1][1]]]], $flm, [0 => $Rk]); foreach ($seg[0] as $d) $list[] = $d; }
         // tail: last kept point + wall (same construction as fx_obstaculos)
         $tail = fx_obstaculos($radar, [$az => array_slice($pts, 0, $n)], $flm)[$az];
         $tail = array_slice($tail, $n - 1);
-        if (count($tail) > 1) { $seg = fx_intersecciones([0 => $tail], $W, $Rk); foreach ($seg[0] as $d) $list[] = $d; }
+        if (count($tail) > 1) { $seg = fx_intersecciones([0 => $tail], $flm, [0 => $Rk]); foreach ($seg[0] as $d) $list[] = $d; }
         $res[$az] = $list;
     }
     return $res;
