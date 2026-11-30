@@ -200,15 +200,12 @@ function KML_normalizePolygonsForKML(array $polygons): array
 
     $n = count($items);
 
-    // detectar contención directa
+    // detectar contención directa: el contenedor de cada anillo es el más pequeño de los mayores que lo contiene
     for ($i = 0; $i < $n; $i++) {
 
-        $pt = interiorPoint($items[$i]['poly']);
-
-        //for ($j = 0; $j < $i; $j++) {
         for ($j = $i - 1; $j >= 0; $j--) {
 
-            if (pointInPolygon($pt[0], $pt[1], $items[$j]['poly'], count($items[$j]['poly']))) {
+            if (anilloDentroDe($items[$i]['poly'], $items[$j]['poly'])) {
                 $items[$i]['parent'] = $j;
                 break;
             }
@@ -317,13 +314,54 @@ function ensureCW(array $poly): array
 {
     return signedArea($poly) < 0 ? $poly : array_reverse($poly);
 }
-/*
- * Helper de normalizePolygonsForKML
+/**
+ * Helper de KML_normalizePolygonsForKML: ¿el anillo $a está dentro del anillo $b?
+ *
+ * Los anillos de un polígono válido no se cruzan, así que todos los vértices de $a quedan del mismo lado de
+ * $b, salvo los que tocan su borde: un hueco puede tocar a su anillo exterior en uno o varios vértices (por
+ * ejemplo, la zona triple rodeada por dos celdas dobles que se tocan en dos puntos). Antes se usaba siempre
+ * el primer vértice; si era uno de esos puntos de contacto, pointInPolygon() respondía «fuera», el hueco se
+ * convertía en otro polígono exterior y quedaba relleno (X7). Ahora se decide con el primer vértice de $a
+ * que no está sobre el borde de $b.
+ *
+ * @param array $a anillo [[lat, lon], ...]
+ * @param array $b anillo candidato a contenerlo
+ * @return bool true si $a está dentro de $b
  */
-function interiorPoint(array $poly): array
+function anilloDentroDe(array $a, array $b): bool
 {
-    // primer vértice sirve normalmente
-    return $poly[0];
+    $n = count($b);
+    foreach ($a as $p) {
+        if (!puntoSobreBorde($p, $b, $n)) {
+            return pointInPolygon($p[0], $p[1], $b, $n);
+        }
+    }
+    // degenerado: todos los vértices de $a sobre el borde de $b (anillos coincidentes); se decide con el primero
+    return pointInPolygon($a[0][0], $a[0][1], $b, $n);
+}
+
+/**
+ * Helper de anilloDentroDe: ¿el punto [lat, lon] está sobre algún lado del anillo, con tolerancia $tol en
+ * grados (1e-10° ≈ 0,01 mm)?
+ */
+function puntoSobreBorde(array $p, array $poly, int $n, float $tol = 1e-10): bool
+{
+    [$y, $x] = $p;
+    for ($i = 0, $j = $n - 1; $i < $n; $j = $i++) {
+        [$y1, $x1] = $poly[$j];
+        [$y2, $x2] = $poly[$i];
+        if ($x < min($x1, $x2) - $tol || $x > max($x1, $x2) + $tol || $y < min($y1, $y2) - $tol || $y > max($y1, $y2) + $tol) {
+            continue;
+        }
+        $len = hypot($x2 - $x1, $y2 - $y1);
+        if (0.0 == $len) {
+            if (hypot($x - $x1, $y - $y1) <= $tol) return true;
+            continue;
+        }
+        // distancia del punto a la recta del lado
+        if (abs(($x2 - $x1) * ($y - $y1) - ($y2 - $y1) * ($x - $x1)) / $len <= $tol) return true;
+    }
+    return false;
 }
 /*
     * Test if point is inside polygon

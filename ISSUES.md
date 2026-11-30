@@ -13,7 +13,7 @@ data), with the proposed fix for each one and what has been fixed since.
   written so that other implementations (MATLAB) can reproduce it.
 - Line numbers are for the code as of 30 November 2026.
 
-**Status — 30 November 2026:** 30 fixed, 3 open (X5, O2, O5), 1 to confirm in review (E7).
+**Status — 30 November 2026:** 31 fixed, 3 open (X5, O2, O5), 1 to confirm in review (E7).
 
 Aliases from the maths review: E1 = M1, E2 = M5, S1 = E3, S3 = X6. P3 needs no change.
 
@@ -116,6 +116,7 @@ sesolles; details, formulas, evidence and test vectors in
 | X3 | `unica` layer built, then overwritten: missing from `-2` output | Change 7c · 30 Nov 2026 |
 | X4 | Empty single-radar result reached `ramer_douglas_peucker` and crashed the multi run | Change 5c · `a3a0207` |
 | X6 / S3 | Multi-radar groups grew as 2^N − 1 (9 radars: 1,323 operations, ~60 s per level) | Changes 7 + 8 · 30 Nov 2026 |
+| X7 | Per-level union showed the triple zone as double (paracuellos1 + alcolea + monflorite, FL150: 7.6% of points). `KML_normalizePolygonsForKML()` tested ring nesting with the first vertex; a hole touching its outer ring there became a second outer polygon and was filled. Present before the 2026 changes; now decided with the first vertex not on the candidate's border | `anilloDentroDe()` · 30 Nov 2026 |
 | O1 | KMZ name without the flight level (overwritten every level), full path inside the zip, `! $res` never caught errors | `5ecd0ea` |
 | O3 | `--screening-file` missing its `:` | `161aa2b` |
 | O4 | Help listed `--rascal`, `--no-rascal` and `-p`, which did not work | `f2f3bb1` |

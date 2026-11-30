@@ -57,6 +57,7 @@ $ITEMS = [
     ['X4', 'Multi-radar', 'Empty single-radar result crashes the multi-radar run', 'not in patch (Change 5b avoids one cause)', 'check_X4', false],
     ['X5', 'Multi-radar', '"Inversa" view matches radar names by substring', 'not in patch', 'check_X5', false],
     ['X6', 'Multi-radar', 'Multi-radar cost grows as 2^N (= S3)', 'Change 8', 'check_X6', true],
+    ['X7', 'Multi-radar', 'Per-level union fills holes that touch their outer ring (triple zone shown as double)', 'KML_normalizePolygonsForKML()', 'check_X7', false],
     ['O1', 'Output/options', 'KMZ file name without flight level (overwritten every level)', 'not in patch', 'check_O1', false],
     ['O2', 'Output/options', 'Multi output name without the radar set (overwritten every run)', 'not in patch', 'check_O2', false],
     ['O3', 'Output/options', '--screening-file long option unusable (missing ":")', 'commit 161aa2b', 'check_O3', false],
@@ -566,6 +567,47 @@ function check_X6(): array {
     if (crashed($r)) return res('ERROR', '9-radar run crashed');
     return $r[3] < 30 ? res('FIXED', sprintf('9 radars at FL150 in %.1f s (before: about 70 s)', $r[3]))
         : res('OPEN', sprintf('9 radars at FL150 took %.1f s (target < 30 s; patched code ≈ 11 s)', $r[3]));
+}
+
+function check_X7(): array {
+    global $ROOT;
+    // 1) KML_normalizePolygonsForKML con un hueco que toca su anillo exterior en su primer vértice: debe salir
+    //    un polígono con un hueco, no dos polígonos exteriores.
+    //    El contacto está en el lado de latitud máxima, donde la regla del rayo da «fuera» para un punto del borde.
+    $code = 'require "inc.guardar.php"; $o = [[0,0],[0,10],[10,10],[10,5],[10,0]]; $h = [[10,5],[6,3],[6,7]];'
+        . ' echo json_encode(array_map("count", KML_normalizePolygonsForKML([$o, $h])));';
+    $out = trim((string) shell_exec('cd ' . escapeshellarg($ROOT) . ' && ' . escapeshellarg(PHP_BINARY) . ' -r ' . escapeshellarg($code) . ' 2>&1'));
+    $unit = $out === '[2]';
+
+    // 2) Caso real: paracuellos1 + alcolea + monflorite. La zona triple es un hueco de la unión de nivel 2 que la
+    //    toca en dos vértices; cada punto debe caer en la capa multiradar-union de su número de radares y en una sola.
+    $S = ['paracuellos1', 'alcolea', 'monflorite']; $ws = workspace('X7'); $bad = []; $n = 0; $wrong = 0; $multi = 0;
+    foreach ([100, 150, 200] as $fl) {
+        $r = berta($ws, ['-2', '-r', implode(' ', $S), '-s', (string) $fl, '-z', '-f']);
+        if (crashed($r)) return res('ERROR', "multi-radar run crashed at FL$fl");
+        $u = folder_body((string) multi_kml($ws, $fl), 'multiradar-union');
+        if ($u === null) return res('MANUAL', 'multiradar-union folder not found in the output');
+        preg_match_all('#<Placemark>.*?<name>(\d+)-\d+</name>(.*?)</Placemark>#s', $u, $pm, PREG_SET_ORDER);
+        $niveles = []; foreach ($pm as [$_, $k, $body]) $niveles[(int) $k] = kml_polygons($body);
+        $mono = []; $la0 = 90; $la1 = -90; $lo0 = 180; $lo1 = -180;
+        foreach ($S as $s) {
+            $j = json_decode((string) @file_get_contents(sprintf('%s/cache/%s/%s-FL%03d.json', $ws, $s, $s, $fl)), true);
+            $mono[$s] = is_array($j['poligonos'] ?? null) ? $j['poligonos'] : [];
+            foreach ($mono[$s] as $ring) foreach ($ring as [$a, $b]) { $la0 = min($la0, $a); $la1 = max($la1, $a); $lo0 = min($lo0, $b); $lo1 = max($lo1, $b); }
+        }
+        mt_srand(700 + $fl);
+        for ($i = 0; $i < 4000; $i++) {
+            $la = $la0 + ($la1 - $la0) * mt_rand() / mt_getrandmax(); $lo = $lo0 + ($lo1 - $lo0) * mt_rand() / mt_getrandmax(); $n++;
+            $cnt = 0; foreach ($mono as $rings) { $in = false; foreach ($rings as $ring) if (pip($la, $lo, $ring)) $in = !$in; if ($in) $cnt++; }
+            $got = []; foreach ($niveles as $k => $polys) if (inside_polys($polys, $la, $lo)) $got[] = $k;
+            if (count($got) > 1) $multi++;
+            if (($got ? $got[0] : 0) !== $cnt) $wrong++;
+        }
+    }
+    if (!$unit) $bad[] = "a hole touching its outer ring becomes a separate polygon (normalized ring counts: $out, expected [2])";
+    if ($multi || $wrong) $bad[] = "paracuellos1+alcolea+monflorite FL100/150/200: $multi of $n sampled points in two union levels, $wrong on the wrong level";
+    return $bad ? res('OPEN', implode('; ', $bad))
+        : res('FIXED', "holes touching their outer ring are kept; paracuellos1+alcolea+monflorite FL100/150/200: 0 of $n points on a wrong or double level");
 }
 
 function check_O1(): array {
