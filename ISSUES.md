@@ -7,13 +7,15 @@ data), with the proposed fix for each one and what has been fixed since.
   independent reference, and writes the result to [`tests/fix-status.md`](tests/fix-status.md). Use
   `--only=X5,O2` for single items, `--quick` to skip the slow speed tests. See [`tests/README.md`](tests/README.md).
 - **Decisions** (Q items) are recorded in `tests/fix-decisions.json`.
+- **Regression against PREDICT** (item R1): BERTA's coverage is compared with the GeoTIFF exports of PREDICT
+  in `tests/predict/` (`php tests/predict_geotiff_compare.php`; add sensors and levels in `cases.json`).
 - **When an item is fixed:** move it from *Open* to *Resolved* below, with the commit.
 - **Screening files and Earth model:** how BERTA reads a PREDICT `.scr` (what each node is, the radius of
   each azimuth, positions on WGS84) is in [`docs/predict-screening-geometry.md`](docs/predict-screening-geometry.md),
   written so that other implementations (MATLAB) can reproduce it.
 - Line numbers are for the code as of 30 November 2026.
 
-**Status — 30 November 2026:** 31 fixed, 3 open (X5, O2, O5), 1 to confirm in review (E7).
+**Status — 30 November 2026:** 32 fixed (including the PREDICT regression test R1), 3 open (X5, O2, O5), 1 to confirm in review (E7).
 
 Aliases from the maths review: E1 = M1, E2 = M5, S1 = E3, S3 = X6. P3 needs no change.
 
@@ -88,6 +90,9 @@ sesolles; details, formulas, evidence and test vectors in
   geodesic ground distance, and positions lie on the WGS84 geodesic (SRS 3.2.2, 3.2.2.3). The range is
   slant. On sesolles, the slant distance to the range wall is 463,000 m with a spread of 1,823 m using a
   6,371 km sphere and 2.9 m RMS using `k · R_dir` (once PREDICT's 2.9° range polygon is accounted for).
+  Against PREDICT's own coverage export of sesolles at 1,000 ft, BERTA agrees on 99.95 % of pixels (IoU
+  99.86 %, no shift); with the old 6,371 km sphere it was 99.75 % (IoU 99.31 %). That comparison is now
+  the regression test R1 (`tests/predict/`, `tests/predict_geotiff_compare.php`).
 - **Vertical reference:** EGM96 heights are above mean sea level, the same reference as BERTA's flight
   levels: no conversion. The sea is at exactly 0 m in the sesolles screening.
 - **P2 (fixed):** BERTA used `distance = angle · k · 6,371 km` and placed points on a sphere. Both are

@@ -252,6 +252,27 @@ the circle", SRS 3.3.1). With that polygon the residual is 2.9 m RMS. So PREDICT
 its geometry uses `k · R_dir(α)`. A consequence: at the range limit PREDICT's coverage can be up to
 ~150 m short of the exact slant circle between polygon vertices, while BERTA uses the exact circle.
 
+### 7.1 Against a PREDICT coverage export
+
+PREDICT's own coverage of sesolles at 1,000 ft (`tests/predict/sesolles_1000ft.tif`: RGB GeoTIFF, 618 m
+pixels, stereographic projection on WGS84 centred at 3.5° W 40.5° N) was compared pixel by pixel with BERTA's
+KML for FL010, rasterized on the same grid (`tests/predict_geotiff_compare.php`):
+
+| Model | Agreement | IoU | Only BERTA / only PREDICT (pixels) |
+| --- | --- | --- | --- |
+| **k · R_dir per azimuth, WGS84 positions (BERTA now)** | **99.95 %** | **99.86 %** | 72 / 285 |
+| 6,371 km sphere (BERTA before P2) | 99.75 % | 99.31 % | 744 / 1,009 |
+
+The best alignment between both is a shift of (0, 0) pixels, areas differ by −0.08 %, and the remaining
+differences lie within one pixel of the edge (resolution and resampling of the export). On the sea sides
+both coverages end at 243 km, the radio horizon of a radar at 1,697 m and a target at 305 m on a 4/3 Earth:
+√(2R'·1,697) + √(2R'·305) ≈ 170 + 72 km. This comparison runs as an automatic regression test (checker item
+R1); more sensors and levels can be added in `tests/predict/cases.json`.
+
+To read such an export: classify pixels by hue (coverage purple has R > G, no-coverage blue-grey has G > R)
+rather than by distance to the two colours, because map overlays (grey text, a thin red line) would
+otherwise count as coverage.
+
 ## 8. Test vectors
 
 Radar: latitude 41.77376388888889°, longitude 2.437613888888889°, k = 1.333333, 720 azimuths.

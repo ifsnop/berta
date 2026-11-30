@@ -20,7 +20,38 @@ php tests/verify_fixes.php --list     # sólo la lista
 - `fix-status.md`: estado actual, pendientes y resueltos por separado. Lo regenera cada ejecución completa.
 - `fix-decisions.json`: respuestas a las preguntas abiertas (Q1–Q3); una pregunta con respuesta cuenta como resuelta.
 
-## 2. Implementación de referencia: `prototype/`
+## 2. Regresión contra PREDICT: `predict_geotiff_compare.php` y `predict/`
+
+Compara la cobertura monoradar de BERTA con el GeoTIFF que exporta PREDICT para el mismo sensor y nivel,
+píxel a píxel en la malla del GeoTIFF. Detecta regresiones en el cálculo de coberturas con una referencia
+externa. El checker lo ejecuta como ítem R1.
+
+```
+php tests/predict_geotiff_compare.php                         # todos los casos (sale con 1 si alguno falla)
+php tests/predict_geotiff_compare.php --tif X.tif --kml Y.kml [--lat L --lon L]   # un par concreto
+```
+
+- `predict/cases.json`: un caso por imagen, con el radar, el nivel (`fl`), el GeoTIFF y los umbrales
+  (`min_iou`, `min_agreement`, `max_shift_px`). `note` recoge de dónde sale la imagen y el resultado al añadirla.
+- `predict/*.tif`: las referencias. Ahora: sesolles a 1.000 ft (FL010), con coincidencia 99,95 %, IoU 99,86 %
+  y desplazamiento (0, 0). El modelo de la Tierra anterior a P2 (esfera de 6.371 km) da IoU 99,2–99,3 %, por
+  debajo del umbral.
+- Formatos admitidos: RGB de 8 bits, en teselas o franjas, sin compresión o con deflate; proyección estereográfica
+  (la de PREDICT) o geográficas, sobre WGS84.
+- Cada píxel se clasifica por su matiz: cobertura si R − G > 5 (el morado de PREDICT), sin cobertura si
+  G − R > 5 (el azul grisáceo). Se excluyen los grises neutros (texto) y los trazos finos que cruzan media
+  imagen (líneas del mapa). Con otra paleta, el caso puede indicar `covered_rgb` y `uncovered_rgb`.
+- Las diferencias que quedan están a un píxel o menos del borde: vienen de la resolución y el remuestreo
+  de la exportación.
+
+**Añadir un caso:**
+1. Exporta desde PREDICT la cobertura del sensor a un nivel como GeoTIFF y cópiala en `tests/predict/`.
+2. Añade su entrada en `cases.json`; los umbrales por defecto son IoU 0,995, coincidencia 0,998 y
+   desplazamiento 0.
+3. Ejecuta `php tests/predict_geotiff_compare.php`. Si pasa, anota el resultado en `note`. Si no, revisa antes
+   la clasificación de colores y la alineación con `--tif/--kml`.
+
+## 3. Implementación de referencia: `prototype/`
 
 - `reference.php`: las funciones `fx_*` con las que se midió todo (cruces robustos, contorno por intervalos,
   problema directo, multiradar por refinamiento…). Son independientes del código de BERTA, para poder
@@ -30,7 +61,7 @@ php tests/verify_fixes.php --list     # sólo la lista
 Todos los cambios propuestos en la revisión están ya aplicados; cada uno está en su commit (ver «Resolved»
 en `ISSUES.md`).
 
-## 3. Mediciones: `measurements/`
+## 4. Mediciones: `measurements/`
 
 Cada script lleva en la cabecera qué mide, cómo se usa y qué resultado dio en la revisión. Todos aceptan
 argumentos opcionales; sin argumentos usan los mismos radares y niveles que la revisión. El registro de

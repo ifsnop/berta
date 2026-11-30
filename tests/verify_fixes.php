@@ -74,6 +74,7 @@ $ITEMS = [
     ['P1', 'Precision', 'Approximate vertex formula (up to 80 m at 250 NM) + 20 m offset', 'Change 6E', 'check_P1', false],
     ['P2', 'Precision', 'Earth model: 6371 km sphere instead of PREDICT\'s k·R_dir per azimuth and WGS84 positions', 'docs/predict-screening-geometry.md', 'check_P2', false],
     ['S2', 'Speed', 'Full FL1-400 single-radar sweep (profile once per radar, segment rejection)', 'Change 6B-C', 'check_S2', true],
+    ['R1', 'Regression', 'Coverage matches the PREDICT reference GeoTIFFs (tests/predict/cases.json)', 'tests/predict_geotiff_compare.php', 'check_R1', false],
     ['Q1', 'Open question', 'What are the PREDICT screening points? (decides E4) — answered', 'manual', 'check_Q', false],
     ['Q2', 'Open question', 'Which Earth radius and distances does PREDICT use? (decides P2) — answered', 'manual', 'check_Q', false],
     ['Q3', 'Open question', 'Is SASS-C ConeOfSilence an elevation angle or a half-angle from vertical? (E8) — answered', 'manual', 'check_Q', false],
@@ -859,6 +860,26 @@ function check_S2(): array {
     rmtree("$ws/RESULTADOS");
     return $r[3] < 12 ? res('FIXED', sprintf('paracuellos1 FL1-400 in %.1f s including KML (before: about 22 s)', $r[3]))
         : res('OPEN', sprintf('paracuellos1 FL1-400 took %.1f s including KML (target < 12 s)', $r[3]));
+}
+
+function check_R1(): array {
+    // Cada caso de tests/predict/cases.json: BERTA calcula la cobertura y se compara píxel a píxel con el GeoTIFF
+    // que exporta PREDICT para el mismo sensor y nivel (umbrales por caso). Ver tests/predict_geotiff_compare.php.
+    global $ROOT;
+    require_once __DIR__ . '/predict_geotiff_compare.php';
+    $ok = []; $bad = [];
+    foreach (gt_cases() as $case) {
+        $ws = workspace('R1-' . $case['radar'] . '-' . $case['fl']);
+        $r = berta($ws, ['-r', $case['radar'], '-s', (string) $case['fl'], '-z', '-f']);
+        $kml = mono_kml($ws, $case['radar'], (int) $case['fl']);
+        if (crashed($r) || $kml === null) { $bad[] = sprintf('%s FL%03d: BERTA produced no KML', $case['radar'], $case['fl']); continue; }
+        $tmp = "$ws/r1.kml"; file_put_contents($tmp, $kml);
+        $m = gt_compare_files(__DIR__ . '/predict/' . $case['geotiff'], $tmp, gt_radar_position($ROOT, $case['radar']), $case);
+        $f = gt_failures($m, $case);
+        $line = sprintf('%s FL%03d IoU %.4f, agreement %.4f, shift (%d, %d)', $case['radar'], $case['fl'], $m['iou'], $m['agreement'], $m['best_shift'][0], $m['best_shift'][1]);
+        if ($f) $bad[] = $line . ' -- ' . implode('; ', $f); else $ok[] = $line;
+    }
+    return $bad ? res('OPEN', implode(' | ', $bad)) : res('FIXED', count($ok) . ' PREDICT reference(s) matched: ' . implode(' | ', $ok));
 }
 
 function check_Q(string $id): array {
