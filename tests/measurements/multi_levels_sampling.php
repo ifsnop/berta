@@ -4,7 +4,7 @@
  * (carpeta multiradar-union), contando cuántas coberturas monoradar lo contienen.
  * Requiere ejecutar antes BERTA en el directorio de trabajo, p. ej.:
  *   php main.php -2 -r "barajas paracuellos1 valladolid" -s 100 -z
- *   php tests/measurements/multi_levels_sampling.php RESULTADOS/MULTI/100.kml 100 barajas paracuellos1 valladolid 2>/dev/null
+ *   php tests/measurements/multi_levels_sampling.php RESULTADOS/MULTI/baras_para1_valld/100.kml 100 barajas paracuellos1 valladolid 2>/dev/null
  * Variable N = número de puntos (20000 por defecto). CONO=1 si BERTA se ejecutó con -c (lee la caché -cono).
  * Las coberturas monoradar se leen de la caché (cache/<radar>/), que debe ser la de esa misma ejecución.
  * Resultado en la revisión: 0 discrepancias con caché fría; 53 % con caché caliente de otro conjunto (X1).

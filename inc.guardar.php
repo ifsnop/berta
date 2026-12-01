@@ -438,6 +438,61 @@ function KML_write(string $filename, string $FL, string $content, bool $disableK
 
 
 /**
+ * Nombre corto de un sensor para el directorio de un conjunto multiradar: los 4 primeros caracteres y el
+ * último, porque varios radares sólo se distinguen al final (paracuellos1 -> para1, paracuellos2 -> para2),
+ * más "-psr" para el radar primario. Los nombres de 5 caracteres o menos se usan enteros.
+ * Sólo se usa para el nombre del directorio: dentro del KML cada radar conserva su nombre completo (O2).
+ */
+function nombreCortoSensor(string $sensor): string
+{
+    $psr = str_ends_with($sensor, '-psr');
+    $base = $psr ? substr($sensor, 0, -4) : $sensor;
+    $corto = strlen($base) <= 5 ? $base : substr($base, 0, 4) . substr($base, -1);
+    return $corto . ($psr ? '-psr' : '');
+}
+
+/**
+ * Directorio de salida multiradar de un conjunto de sensores, dentro de $base (RESULTADOS/MULTI/): los nombres
+ * cortos de los sensores, ordenados por nombre completo y unidos con "_" (por ejemplo alcoa_monfe_para1/).
+ * Dentro se escribe sensores.txt con los nombres completos, uno por línea. Antes, todos los conjuntos
+ * escribían RESULTADOS/MULTI/<FL>.kml y cada ejecución pisaba la anterior (O2).
+ *
+ * Se añade "-" y 8 caracteres del sha1 de la lista completa cuando dos sensores del conjunto tienen el mismo
+ * nombre corto, cuando el nombre pasa de 120 caracteres (se recorta antes) o cuando el directorio ya existe con
+ * otro sensores.txt (otro conjunto con los mismos nombres cortos), para que un conjunto nunca pise a otro.
+ *
+ * @param array $sensores nombres de los sensores pedidos (-r)
+ * @param string $base directorio padre, terminado en separador
+ * @return string ruta del directorio, terminada en separador, ya creada
+ */
+function directorioMultiradar(array $sensores, string $base): string
+{
+    $sensores = array_values(array_unique($sensores));
+    sort($sensores);
+    $lista = implode(PHP_EOL, $sensores) . PHP_EOL;
+    $cortos = array_map('nombreCortoSensor', $sensores);
+    $nombre = implode('_', $cortos);
+    $hash = substr(sha1(implode(',', $sensores)), 0, 8);
+    if (count(array_unique($cortos)) !== count($cortos) || strlen($nombre) > 120) {
+        $nombre = rtrim(substr($nombre, 0, 110), '_') . '-' . $hash;
+    }
+    $ruta = $base . $nombre . DIRECTORY_SEPARATOR;
+    $fichero = $ruta . 'sensores.txt';
+    if (is_file($fichero) && file_get_contents($fichero) !== $lista && !str_ends_with($nombre, '-' . $hash)) {
+        $nombre .= '-' . $hash; // otro conjunto con los mismos nombres cortos ya usa este directorio
+        $ruta = $base . $nombre . DIRECTORY_SEPARATOR;
+        $fichero = $ruta . 'sensores.txt';
+    }
+    crearCarpetaResultados($ruta);
+    if (!is_file($fichero) && false === @file_put_contents($fichero, $lista)) {
+        logger(" E> No se puede escribir {$fichero}");
+        exit(-1);
+    }
+    logger(" I> Salida multiradar en >{$ruta}< (" . implode(', ', $sensores) . ")");
+    return $ruta;
+}
+
+/**
  * Funcion para crear una carpeta con los resultados para cada radar
  * 
  * @param string $ruta  (ENTRADA)

@@ -5,7 +5,7 @@ data), with the proposed fix for each one and what has been fixed since.
 
 - **Live status:** `php tests/verify_fixes.php` tests every item by running BERTA and comparing with an
   independent reference, and writes the result to [`tests/fix-status.md`](tests/fix-status.md). Use
-  `--only=O2,O5` for single items, `--quick` to skip the slow speed tests. See [`tests/README.md`](tests/README.md).
+  `--only=O5,E7` for single items, `--quick` to skip the slow speed tests. See [`tests/README.md`](tests/README.md).
 - **Decisions** (Q items) are recorded in `tests/fix-decisions.json`.
 - **Regression against PREDICT** (item R1): BERTA's coverage is compared with the GeoTIFF exports of PREDICT
   in `tests/predict/` (`php tests/predict_geotiff_compare.php`; add sensors and levels in `cases.json`).
@@ -15,7 +15,7 @@ data), with the proposed fix for each one and what has been fixed since.
   written so that other implementations (MATLAB) can reproduce it.
 - Line numbers are for the code as of 30 November 2026.
 
-**Status — 1 December 2026:** 33 fixed (including the PREDICT regression test R1), 2 open (O2, O5), 1 to confirm in review (E7).
+**Status — 1 December 2026:** 34 fixed (including the PREDICT regression test R1), 1 open (O5), 1 to confirm in review (E7).
 
 Aliases from the maths review: E1 = M1, E2 = M5, S1 = E3, S3 = X6. P3 needs no change.
 
@@ -23,21 +23,8 @@ Aliases from the maths review: E1 = M1, E2 = M5, S1 = E3, S3 = X6. P3 needs no c
 
 | ID | Area | Issue | Proposed fix |
 | --- | --- | --- | --- |
-| [O2](#o2) | Output | Multi output name has no radar set: each run replaces the last | radar set in the file name |
 | [O5](#o5) | Code | Dead code | delete |
 | [E7](#e7) | Maths | Capped wall point moved off the range line | fixed in code; confirm in review |
-
-#### O2
-
-**Multi output is `RESULTADOS/MULTI/<FL>.kml` (or `.kmz`) with no radar set in the name.**
-
-- **Where:** `main.php:411`; the empty `RESULTADOS/MULTI/<FL>/` folder comes from `main.php:376`.
-- **Effect:** each multi run replaces the previous one at the same level, whatever radars it used. An empty
-  `MULTI/<FL>/` folder is also created.
-- **Fix:** put the radar set in the `$filename` passed to `KML_write()` (for example the sorted sensor names
-  joined with `_`, or a short hash when the list is long), and remove the
-  `crearCarpetaResultados(... . $nivelVuelo)` call at line 376 or write the file into that folder.
-  `KML_write()` already adds the level and the extension (O1).
 
 #### O5
 
@@ -113,6 +100,7 @@ sesolles; details, formulas, evidence and test vectors in
 | X6 / S3 | Multi-radar groups grew as 2^N − 1 (9 radars: 1,323 operations, ~60 s per level) | Changes 7 + 8 · 30 Nov 2026 |
 | X7 | Per-level union showed the triple zone as double (paracuellos1 + alcolea + monflorite, FL150: 7.6% of points). `KML_normalizePolygonsForKML()` tested ring nesting with the first vertex; a hole touching its outer ring there became a second outer polygon and was filled. Present before the 2026 changes; now decided with the first vertex not on the candidate's border | `anilloDentroDe()` · 30 Nov 2026 |
 | O1 | KMZ name without the flight level (overwritten every level), full path inside the zip, `! $res` never caught errors | `5ecd0ea` |
+| O2 | Multi output was `RESULTADOS/MULTI/<FL>.kml` for every radar set, so each run replaced the last, and an empty `MULTI/<FL>/` was created. Now one directory per set, `RESULTADOS/MULTI/<short names>/<FL>.kml` (short name = first 4 characters + last one, `-psr` kept: `alcoa_monfe_para1`), with `sensores.txt` listing the full names; an 8-character hash is added when short names clash. Radars keep their full names inside the KML | `directorioMultiradar()` · 1 Dec 2026 |
 | O3 | `--screening-file` missing its `:` | `161aa2b` |
 | O4 | Help listed `--rascal`, `--no-rascal` and `-p`, which did not work | `f2f3bb1` |
 | O6 | `sesolles.rdb` pointed to a missing `.scr` | data · `2501f6f` |

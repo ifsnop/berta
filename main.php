@@ -276,6 +276,12 @@ function programaPrincipal(array $config)
     }
 
     $coberturas = array(); // array con las coberturas
+    // salida multiradar: un directorio por conjunto de radares, RESULTADOS/MULTI/<nombres cortos>/<FL>.kml (O2)
+    $directorioMulti = null;
+    if ((isset($config['mode']['multiradar']) && $config['mode']['multiradar'] === true) ||
+        (isset($config['mode']['multiradar_unica']) && $config['mode']['multiradar_unica'] === true)) {
+        $directorioMulti = directorioMultiradar($config['sensores'], $config['path']['resultados_multi']);
+    }
     for ($fl = $config['fl']['min']; $fl <= $config['fl']['max']; $fl += $config['fl']['step']) {
         $nivelVuelo = str_pad((string)$fl, 3, "0", STR_PAD_LEFT);
         logger(" V> Generando nivel de vuelo {$fl}00ft");
@@ -373,7 +379,6 @@ function programaPrincipal(array $config)
         if ((isset($config['mode']['multiradar']) && $config['mode']['multiradar'] === true) ||
             (isset($config['mode']['multiradar_unica']) && $config['mode']['multiradar_unica'] === true)
         ) {
-            crearCarpetaResultados($config['path']['resultados_multi'] . $nivelVuelo);
             // @param array $rutas donde se genera el archivo(ENTRADA)
             // @param string $altMode si lo queres absolute o relative(ENTRADA)
             // array($config['path']['resultados_multi'] . $nivelVuelo . DIRECTORY_SEPARATOR)
@@ -407,8 +412,7 @@ function programaPrincipal(array $config)
             }
             $kml_mono = KML_create_folder('monoradar', $kml_mono);
             $kml_global = KML_generate_full_kml($kml_mono . $kml_multi, $nivelVuelo);
-            crearCarpetaResultados($config['path']['resultados_multi']);
-            KML_write($config['path']['resultados_multi'], $nivelVuelo, $kml_global, $config['disable-kmz']);
+            KML_write($directorioMulti, $nivelVuelo, $kml_global, $config['disable-kmz']);
         }
     }
     exit(0);

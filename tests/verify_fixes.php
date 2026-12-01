@@ -59,7 +59,7 @@ $ITEMS = [
     ['X6', 'Multi-radar', 'Multi-radar cost grows as 2^N (= S3)', 'Change 8', 'check_X6', true],
     ['X7', 'Multi-radar', 'Per-level union fills holes that touch their outer ring (triple zone shown as double)', 'KML_normalizePolygonsForKML()', 'check_X7', false],
     ['O1', 'Output/options', 'KMZ file name without flight level (overwritten every level)', 'not in patch', 'check_O1', false],
-    ['O2', 'Output/options', 'Multi output name without the radar set (overwritten every run)', 'not in patch', 'check_O2', false],
+    ['O2', 'Output/options', 'Multi output name without the radar set (overwritten every run)', 'directorioMultiradar()', 'check_O2', false],
     ['O3', 'Output/options', '--screening-file long option unusable (missing ":")', 'commit 161aa2b', 'check_O3', false],
     ['O4', 'Output/options', 'Help lists options that do not work (--rascal, --no-rascal, -p)', 'commit f2f3bb1', 'check_O4', false],
     ['O5', 'Output/options', 'Dead code (functions never called, EtaEstimator)', 'partly (Change 6 removes old functions)', 'check_O5', false],
@@ -162,8 +162,13 @@ function mono_kml(string $ws, string $sensor, int $fl): ?string {
 }
 
 /** KML multiradar más reciente de un nivel. */
-function multi_kml(string $ws, int $fl): ?string {
+function multi_kml(string $ws, int $fl, ?string $set = null): ?string {
     $c = array_filter(files_under("$ws/RESULTADOS", '/\.kml$/i'), fn($f) => is_multi_path($f) && str_contains(basename($f), sprintf('%03d', $fl)));
+    if ($set !== null) { // salida de un conjunto concreto: su directorio lista esos sensores en sensores.txt (O2)
+        $esperada = explode(' ', trim($set)); sort($esperada);
+        $suyos = array_filter($c, fn($f) => is_file(dirname($f) . '/sensores.txt') && trim((string) file_get_contents(dirname($f) . '/sensores.txt')) === implode("\n", $esperada));
+        if ($suyos) $c = $suyos; // sin sensores.txt (código anterior a O2): el más reciente
+    }
     if (!$c) return null;
     usort($c, fn($a, $b) => filemtime($b) <=> filemtime($a));
     return file_get_contents(array_values($c)[0]);
@@ -498,12 +503,12 @@ function multi_runs(): array {
     static $cache = null; if ($cache !== null) return $cache;
     $A = ['barajas paracuellos1 valladolid']; $B = ['barajas paracuellos1 alcolea'];
     $ws = workspace('multi');
-    $ra = berta($ws, ['-2', '-r', $A[0], '-s', '100', '-z']); $kA = multi_kml($ws, 100);
-    $rb = berta($ws, ['-2', '-r', $B[0], '-s', '100', '-z']); $kBwarm = multi_kml($ws, 100);
+    $ra = berta($ws, ['-2', '-r', $A[0], '-s', '100', '-z']); $kA = multi_kml($ws, 100, $A[0]);
+    $rb = berta($ws, ['-2', '-r', $B[0], '-s', '100', '-z']); $kBwarm = multi_kml($ws, 100, $B[0]);
     $outs = array_filter(files_under("$ws/RESULTADOS", '/\.km[lz]$/i'), fn($f) => is_multi_path($f));
-    $rm = berta($ws, ['-2', '-r', $A[0], '-s', '100', '-z', '-m', '60']); $kAm60warm = multi_kml($ws, 100);
-    $ws2 = workspace('multi-freshB'); $rb2 = berta($ws2, ['-2', '-r', $B[0], '-s', '100', '-z']); $kBfresh = multi_kml($ws2, 100);
-    $ws3 = workspace('multi-freshA60'); $rm3 = berta($ws3, ['-2', '-r', $A[0], '-s', '100', '-z', '-m', '60']); $kAm60fresh = multi_kml($ws3, 100);
+    $rm = berta($ws, ['-2', '-r', $A[0], '-s', '100', '-z', '-m', '60']); $kAm60warm = multi_kml($ws, 100, $A[0]);
+    $ws2 = workspace('multi-freshB'); $rb2 = berta($ws2, ['-2', '-r', $B[0], '-s', '100', '-z']); $kBfresh = multi_kml($ws2, 100, $B[0]);
+    $ws3 = workspace('multi-freshA60'); $rm3 = berta($ws3, ['-2', '-r', $A[0], '-s', '100', '-z', '-m', '60']); $kAm60fresh = multi_kml($ws3, 100, $A[0]);
     $crash = crashed($ra) || crashed($rb) || crashed($rm) || crashed($rb2) || crashed($rm3);
     return $cache = compact('kA', 'kBwarm', 'kBfresh', 'kAm60warm', 'kAm60fresh', 'outs', 'crash');
 }
@@ -529,10 +534,31 @@ function check_X3(): array {
     return str_contains($m['kA'], '<name>unica</name>') ? res('FIXED', '"unica" folder present in -2 output') : res('OPEN', '"unica" folder missing from -2 output');
 }
 function check_O2(): array {
-    $m = multi_runs();
-    $n = count(array_unique(array_map('basename', $m['outs'])));
-    return $n >= 2 ? res('FIXED', "two radar sets at FL100 produced $n distinct multi output files")
-        : res('OPEN', 'two different radar sets at FL100 wrote the same multi output file');
+    // Cada conjunto de radares debe escribir su propio fichero (un directorio por conjunto en MULTI), sin
+    // carpetas vacías MULTI/<FL>, y dos conjuntos con los mismos nombres cortos no deben pisarse.
+    $m = multi_runs(); $bad = [];
+    $rel = fn(string $f) => substr($f, (int) strrpos($f, '/RESULTADOS/'));
+    $paths = array_unique(array_map($rel, $m['outs']));
+    if (count($paths) < 2) $bad[] = 'two different radar sets at FL100 wrote the same multi output file (' . implode(', ', $paths) . ')';
+    $ws = workspace('O2', true); $d = "$ws/spain.tsk/radar_data.rbk";
+    // «barajos» tiene el mismo nombre corto que barajas (baras): su conjunto debe ir a otro directorio
+    rdb_variant("$d/valladolid.rdb", "$d/barajos.rdb", ['radarIdentifier' => 'barajos']);
+    $dirs = [];
+    foreach (['barajas paracuellos1', 'barajos paracuellos1'] as $set) {
+        $r = berta($ws, ['-2', '-r', $set, '-s', '100', '-z', '-f']);
+        if (crashed($r)) return res('ERROR', "multi run crashed for $set");
+        $k = array_values(array_filter(files_under("$ws/RESULTADOS", '/\.kml$/i'), 'is_multi_path'));
+        usort($k, fn($a, $b) => filemtime($b) <=> filemtime($a));
+        if (!$k) { $bad[] = "no multi output for $set"; continue; }
+        $dir = dirname($k[0]); $dirs[$set] = basename($dir);
+        $lista = is_file("$dir/sensores.txt") ? trim((string) file_get_contents("$dir/sensores.txt")) : '';
+        $esperada = explode(' ', $set); sort($esperada);
+        if ($lista !== implode("\n", $esperada)) $bad[] = basename($dir) . '/sensores.txt does not list ' . implode(', ', $esperada);
+    }
+    if (count(array_unique($dirs)) < 2) $bad[] = 'radar sets with the same short names share a directory (' . implode(', ', $dirs) . ')';
+    foreach (glob("$ws/RESULTADOS/MULTI/*", GLOB_ONLYDIR) as $dd) if (!glob("$dd/*")) $bad[] = 'empty directory ' . $rel($dd);
+    return $bad ? res('OPEN', implode('; ', $bad))
+        : res('FIXED', 'one directory per radar set (' . implode(', ', array_slice($paths, 0, 2)) . '), with sensores.txt; sets with the same short names apart (' . implode(', ', $dirs) . ')');
 }
 
 function check_X4(): array {
