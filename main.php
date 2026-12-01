@@ -13,6 +13,7 @@ const BERTA_MAX_WALL_HEIGHT = 32714.4; // máxima altitud de la pared que marca 
 const BERTA_FEET_TO_METERS = 0.3048; // pie internacional (antes 0.30480370641307 = 1/3.2808)
 const BERTA_RAMER_DOUGLAS_PEUCKER_PRECISION = 0.000001;
 const BERTA_SUBDIVISION_RADIAL_NM = 10.0; // longitud máxima de un lado radial antes de subdividirlo (NM)
+const BERTA_PROGRESO_SEGUNDOS = 5.0; // como mucho una línea de progreso cada tantos segundos en los pasos largos
 // Versión del formato y del cálculo de la caché monoradar: incrementarla cuando cambie el cálculo de
 // coberturas invalida todas las cachés existentes (forma parte de la firma, ver firmaCacheMono()).
 const BERTA_VERSION_CACHE = 2;

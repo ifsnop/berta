@@ -143,6 +143,7 @@ function multicobertura(array &$coberturas, int $fl, array $calculoMode): false|
 	}
 	ksort($celdas_por_nivel);
 
+	$timerCapas = microtime(true);
 	foreach ($celdas_por_nivel as $numero_solape => $celdas) {
 		$coverageNames_fixed = ($numero_solape >= count($coverageNames)) ? "de más de {$numero_solape}" : $coverageNames[$numero_solape];
 		logger(" N> == Cobertura $coverageNames_fixed: " . count($celdas) . " zonas");
@@ -157,6 +158,8 @@ function multicobertura(array &$coberturas, int $fl, array $calculoMode): false|
 		$normalized = KML_normalizePolygonsForKML($union_nivel->getArray());
 		$union_coverage_per_level_KML[$numero_solape] = KML_normalized2KML($normalized, $numero_solape, [(string) $numero_solape], $fl);
 	}
+	logger(" I> Capas multiradar FL{$flWithPad}: " . count($celdas_por_nivel) . " niveles, " . count($refinado['celdas']) .
+		" zonas, " . sprintf('%.2f', microtime(true) - $timerCapas) . "s");
 
 	// Estructura para meter los kml de los polígonos en carpetas
 	/*
@@ -389,6 +392,7 @@ function multi_refinamiento(array $mr_polygons, string $flWithPad): array
 		);
 		if (is_array($cacheado) && isset($cacheado['celdas'], $cacheado['union'])) {
 			logger(" D> Multicobertura recuperada de la caché {$fichero}");
+			logger(" I> Refinamiento FL{$flWithPad}: recuperado de la caché, " . count($cacheado['celdas']) . " zonas");
 			return $cacheado;
 		}
 	}
@@ -397,9 +401,26 @@ function multi_refinamiento(array $mr_polygons, string $flWithPad): array
 	$operaciones = 0;
 	$celdas = array();
 	$union = null;
+	$totalRadares = count($mr_polygons);
+	logger(" I> Refinamiento multiradar FL{$flWithPad}: {$totalRadares} radares (" . implode(', ', array_keys($mr_polygons)) . ")");
+	// progreso: como mucho una línea cada BERTA_PROGRESO_SEGUNDOS, al acabar un radar o dentro de uno largo
+	$ultimoProgreso = $timer;
+	$progreso = function (string $detalle) use (&$ultimoProgreso, $timer, $flWithPad): void {
+		$ahora = microtime(true);
+		if ($ahora - $ultimoProgreso >= BERTA_PROGRESO_SEGUNDOS) {
+			logger(" I> Refinamiento FL{$flWithPad}: {$detalle}, " . sprintf('%.1f', $ahora - $timer) . "s");
+			$ultimoProgreso = $ahora;
+		}
+	};
+	$numeroRadar = 0;
 	foreach ($mr_polygons as $sensor => $S) {
+		$numeroRadar++;
 		$nuevas = array();
+		$numeroZona = 0;
+		$totalZonas = count($celdas);
 		foreach ($celdas as $nombre => $P) {
+			$numeroZona++;
+			$progreso("radar {$numeroRadar}/{$totalRadares} ({$sensor}), zona {$numeroZona}/{$totalZonas}");
 			$interseccion = MR\Algorithm::intersect($P, $S); $operaciones++;
 			if ($interseccion->numPoints > 0) {
 				$nuevas[$nombre . ',' . $sensor] = $interseccion;
@@ -422,8 +443,11 @@ function multi_refinamiento(array $mr_polygons, string $flWithPad): array
 			$nuevas[$sensor] = $solo;
 		}
 		$celdas = $nuevas;
+		if ($numeroRadar < $totalRadares) {
+			$progreso("radar {$numeroRadar}/{$totalRadares} ({$sensor}), " . count($celdas) . " zonas");
+		}
 	}
-	logger(" V> Refinamiento multiradar: " . count($celdas) . " zonas, {$operaciones} operaciones, " . round(microtime(true) - $timer, 3) . "s");
+	logger(" I> Refinamiento FL{$flWithPad}: " . count($celdas) . " zonas, {$operaciones} operaciones, " . sprintf('%.2f', microtime(true) - $timer) . "s");
 
 	$resultado = array('celdas' => $celdas, 'union' => $union);
 	crearCarpetaResultados($ruta);
