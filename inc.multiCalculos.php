@@ -197,7 +197,9 @@ function multicobertura(array &$coberturas, int $fl, array $calculoMode): false|
 		foreach ($coverages_per_level_KML as $numero_solape => $solapes) {
 			$kml_per_level = "";
 			foreach($solapes as $nombre_grupos_radares => $kml_group) {
-				if ( false !== strpos($nombre_grupos_radares, $sensor) ) {
+				// el grupo es una lista de radares separada por comas: se comparan nombres completos, porque
+				// strpos() metía en la carpeta de paracuellos1 los grupos que sólo tienen paracuellos1-psr (X5)
+				if ( in_array($sensor, explode(',', $nombre_grupos_radares), true) ) {
 					$kml_per_level .= $kml_group;
 				}
 			}

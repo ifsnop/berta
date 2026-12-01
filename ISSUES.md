@@ -5,7 +5,7 @@ data), with the proposed fix for each one and what has been fixed since.
 
 - **Live status:** `php tests/verify_fixes.php` tests every item by running BERTA and comparing with an
   independent reference, and writes the result to [`tests/fix-status.md`](tests/fix-status.md). Use
-  `--only=X5,O2` for single items, `--quick` to skip the slow speed tests. See [`tests/README.md`](tests/README.md).
+  `--only=O2,O5` for single items, `--quick` to skip the slow speed tests. See [`tests/README.md`](tests/README.md).
 - **Decisions** (Q items) are recorded in `tests/fix-decisions.json`.
 - **Regression against PREDICT** (item R1): BERTA's coverage is compared with the GeoTIFF exports of PREDICT
   in `tests/predict/` (`php tests/predict_geotiff_compare.php`; add sensors and levels in `cases.json`).
@@ -15,7 +15,7 @@ data), with the proposed fix for each one and what has been fixed since.
   written so that other implementations (MATLAB) can reproduce it.
 - Line numbers are for the code as of 30 November 2026.
 
-**Status — 30 November 2026:** 32 fixed (including the PREDICT regression test R1), 3 open (X5, O2, O5), 1 to confirm in review (E7).
+**Status — 1 December 2026:** 33 fixed (including the PREDICT regression test R1), 2 open (O2, O5), 1 to confirm in review (E7).
 
 Aliases from the maths review: E1 = M1, E2 = M5, S1 = E3, S3 = X6. P3 needs no change.
 
@@ -23,20 +23,9 @@ Aliases from the maths review: E1 = M1, E2 = M5, S1 = E3, S3 = X6. P3 needs no c
 
 | ID | Area | Issue | Proposed fix |
 | --- | --- | --- | --- |
-| [X5](#x5) | Multi | "Inversa" view matches radar names by substring | compare whole names |
 | [O2](#o2) | Output | Multi output name has no radar set: each run replaces the last | radar set in the file name |
 | [O5](#o5) | Code | Dead code | delete |
 | [E7](#e7) | Maths | Capped wall point moved off the range line | fixed in code; confirm in review |
-
-#### X5
-
-**The "inversa" view matches radar names with `strpos`.**
-
-- **Where:** `inc.multiCalculos.php:200`.
-- **Effect:** a radar's folder also lists groups of radars whose name contains it: under `paracuellos1`
-  it lists groups with only `paracuellos1-psr`; the checker shows `barajas` listing `barajasnorte-100`.
-- **Fix:** split the group name on `,` and compare whole names, e.g.
-  `in_array($sensor, explode(',', $nombre_grupos_radares), true)`.
 
 #### O2
 
@@ -120,6 +109,7 @@ sesolles; details, formulas, evidence and test vectors in
 | X2 | Polygon cache ignored `-m`, cone, input dates and operation type | Change 9 · `793f786` |
 | X3 | `unica` layer built, then overwritten: missing from `-2` output | Change 7c · 30 Nov 2026 |
 | X4 | Empty single-radar result reached `ramer_douglas_peucker` and crashed the multi run | Change 5c · `a3a0207` |
+| X5 | "Inversa" view matched radar names with `strpos`: a radar's folder also listed groups of radars whose name contains it (`barajas` listed `barajasnorte` groups, `paracuellos1` could list `paracuellos1-psr`-only groups); now whole names are compared | `in_array()` · 1 Dec 2026 |
 | X6 / S3 | Multi-radar groups grew as 2^N − 1 (9 radars: 1,323 operations, ~60 s per level) | Changes 7 + 8 · 30 Nov 2026 |
 | X7 | Per-level union showed the triple zone as double (paracuellos1 + alcolea + monflorite, FL150: 7.6% of points). `KML_normalizePolygonsForKML()` tested ring nesting with the first vertex; a hole touching its outer ring there became a second outer polygon and was filled. Present before the 2026 changes; now decided with the first vertex not on the candidate's border | `anilloDentroDe()` · 30 Nov 2026 |
 | O1 | KMZ name without the flight level (overwritten every level), full path inside the zip, `! $res` never caught errors | `5ecd0ea` |
