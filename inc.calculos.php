@@ -44,8 +44,6 @@ use Ifsnop\MartinezRueda as MR;
  */
 function calculaAnguloMaximaCobertura(array $radar, float $flm, float $Rk): float
 {
-
-    $debug = false;
     // Distancias desde el centro de la esfera del acimut hasta el radar y hasta el objetivo
     // (radio aumentado por k: corrección por refracción)
     $earthToRadar = $radar['screening']['towerHeight'] + $radar['screening']['terrainHeight'] + $Rk;
@@ -57,14 +55,15 @@ function calculaAnguloMaximaCobertura(array $radar, float $flm, float $Rk): floa
         / (2 * $earthToRadar * $earthToFl);
     // > 1: el alcance no llega al nivel de vuelo (ángulo 0, sin cobertura); < -1 no es posible geométricamente
     $anguloMaxCob = acos(max(-1.0, min(1.0, $cosAngulo)));
-    if ( $debug ) {
-        print "Rk: " . $Rk . PHP_EOL;
-        print "flm: " . $flm . PHP_EOL;
-        print "earthToRadar: " . $earthToRadar . PHP_EOL;
-        print "earthToFl: " . $earthToFl . PHP_EOL;
-        print "radar['range']: " . $radar['range'] . PHP_EOL;
-        print "radar['screening']['range']: " . $radar['screening']['range'] . PHP_EOL;
-        print "anguloMaxCob: " . $anguloMaxCob . PHP_EOL;
+    // Se llama una vez por acimut y nivel: sólo con BERTA_DEBUG_ANGULO_MAXIMO, para no inundar el registro
+    if (BERTA_DEBUG_ANGULO_MAXIMO) {
+        logger(" D> " . __FUNCTION__ . ": Rk = {$Rk}");
+        logger(" D> " . __FUNCTION__ . ": flm = {$flm}");
+        logger(" D> " . __FUNCTION__ . ": earthToRadar = {$earthToRadar}");
+        logger(" D> " . __FUNCTION__ . ": earthToFl = {$earthToFl}");
+        logger(" D> " . __FUNCTION__ . ": radar['range'] = {$radar['range']}");
+        logger(" D> " . __FUNCTION__ . ": radar['screening']['range'] = {$radar['screening']['range']}");
+        logger(" D> " . __FUNCTION__ . ": anguloMaxCob = {$anguloMaxCob}");
     }
     return $anguloMaxCob;
 }
