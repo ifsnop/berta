@@ -91,7 +91,6 @@ function programaPrincipal(array $config)
     $shortopts .= "1"; // modo monoradar
     $shortopts .= "2"; // modo multiradar
     $shortopts .= "u"; // multi unica
-    $shortopts .= "p"; // multi parcial
     $shortopts .= "f"; // forzado (ignorar cache)
     $shortopts .= "l"; // list available radars
     $shortopts .= "d:"; // radar database path
@@ -100,7 +99,7 @@ function programaPrincipal(array $config)
     $shortopts .= "c"; // cálculo del cono
     $shortopts .= "z"; // desactiva kmz y genera kml
     $shortopts .= "k:"; // lee directamente un fichero de screening sin usar radar database
-    $longopts = array("radar-list:", "max-range:", "monoradar", "multiradar", "unica", "parcial", "force", "list", "radar-data:", "help", "steps:", "cone", "disable-kmz", "screening-file:");
+    $longopts = array("radar-list:", "max-range:", "monoradar", "multiradar", "unica", "force", "list", "radar-data:", "help", "steps:", "cone", "disable-kmz", "screening-file:");
     $options = getopt($shortopts, $longopts);
     if (0 == count($options)) {
         printHelp();
