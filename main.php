@@ -26,6 +26,7 @@ require_once('inc.cargarCoordenadas.php');
 require_once('inc.auxiliares.php');
 require_once('inc.calculos.php');
 require_once('inc.guardar.php');
+require_once('inc.leyenda.php');
 require_once('inc.multiCalculos.php');
 require_once('vendor/autoload.php');
 
@@ -347,7 +348,13 @@ function programaPrincipal(array $config)
                     'por_sensor' => $config['path']['resultados_mono'] . $sensor . DIRECTORY_SEPARATOR,
                 );
                 $coberturas[$sensor]['normalized'] = KML_normalizePolygonsForKML($coberturas[$sensor]['polygons']);
-                $coberturas[$sensor]['kml'] = KML_normalized2KML($coberturas[$sensor]['normalized'], 1, [$sensor], $fl);
+                $descripcion = KML_descripcion(array(
+                    "Radar" => $sensor,
+                    "Nivel" => KML_formato_nivel($fl),
+                    "Área" => KML_formato_km2(areaElipsoideKm2($coberturas[$sensor]['normalized'])),
+                ));
+                $coberturas[$sensor]['kml'] = KML_normalized2KML($coberturas[$sensor]['normalized'], 1, [$sensor], $fl,
+                    "clampToGround", $descripcion);
 
                 $kml = KML_generate_full_kml($coberturas[$sensor]['kml'], $nivelVuelo);
                 foreach ($rutas as $val) { // GUARDAR_POR_NIVEL y GUARDAR_POR_RADAR o el que sea
@@ -393,8 +400,15 @@ function programaPrincipal(array $config)
 
             }
             $kml_mono = KML_create_folder('monoradar', $kml_mono);
-            $kml_global = KML_generate_full_kml($kml_mono . $kml_multi, $nivelVuelo);
-            KML_write($directorioMulti, $nivelVuelo, $kml_global, $config['disable-kmz']);
+            // leyenda de colores por grado de cobertura; con -u sólo hay la unión y no hace falta
+            $kml_leyenda = "";
+            $adjuntos = array();
+            if (empty($config['mode']['multiradar_unica'])) {
+                $kml_leyenda = KML_leyenda_overlay();
+                $adjuntos[BERTA_LEYENDA_FICHERO] = KML_leyenda_png();
+            }
+            $kml_global = KML_generate_full_kml($kml_leyenda . $kml_mono . $kml_multi, $nivelVuelo);
+            KML_write($directorioMulti, $nivelVuelo, $kml_global, $config['disable-kmz'], $adjuntos);
         }
     }
     exit(0);

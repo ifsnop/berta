@@ -86,10 +86,123 @@ function KML_create_folder(string $folder_name, string $kml) {
 }
 
 /**
+ * Área en km² de unos polígonos ya normalizados (salida de KML_normalizePolygonsForKML: cada polígono es su
+ * anillo exterior seguido de sus agujeros, con puntos [lat, lon] en grados), medida sobre el elipsoide WGS84.
+ *
+ * Cada latitud se pasa a latitud auténtica (authalic) y el área se calcula en la esfera del mismo área total
+ * que el elipsoide (radio Rq), donde la transformación conserva las áreas. Los lados se toman como arcos de
+ * círculo máximo de esa esfera: con vértices a pocos km, la diferencia con la geodésica del elipsoide es
+ * despreciable. Se usan los anillos completos, antes de la simplificación Ramer-Douglas-Peucker que
+ * KML_normalized2KML aplica al dibujar el anillo exterior.
+ */
+function areaElipsoideKm2(array $normalized): float
+{
+    static $q = null, $qp, $rq2;
+    if (null === $q) {
+        $e2 = BERTA_WGS84_F * (2 - BERTA_WGS84_F);
+        $e = sqrt($e2);
+        $q = fn(float $s): float => (1 - $e2) * ($s / (1 - $e2 * $s * $s) - log((1 - $e * $s) / (1 + $e * $s)) / (2 * $e));
+        $qp = $q(1.0);
+        $rq2 = BERTA_WGS84_A * BERTA_WGS84_A * $qp / 2;
+    }
+
+    $total = 0.0;
+    foreach ($normalized as $anillos) {
+        $exterior = true;
+        foreach ($anillos as $anillo) {
+            $n = count($anillo);
+            // tan(β/2) y longitud (rad) de cada vértice, con β la latitud auténtica
+            $t = array();
+            $l = array();
+            foreach ($anillo as $p) {
+                $beta = asin(max(-1.0, min(1.0, $q(sin(deg2rad((float) $p[0]))) / $qp)));
+                $t[] = tan($beta / 2);
+                $l[] = deg2rad((float) $p[1]);
+            }
+            // exceso esférico con signo del anillo: suma, lado a lado, del triángulo que forma cada lado con el polo
+            $exceso = 0.0;
+            for ($i = 0; $i < $n; $i++) {
+                $j = ($i + 1) % $n;
+                $dl = $l[$j] - $l[$i];
+                if ($dl > M_PI) $dl -= 2 * M_PI;
+                elseif ($dl < -M_PI) $dl += 2 * M_PI;
+                $exceso += 2 * atan2(tan($dl / 2) * ($t[$i] + $t[$j]), 1 + $t[$i] * $t[$j]);
+            }
+            $total += ($exterior ? 1 : -1) * abs($exceso);
+            $exterior = false;
+        }
+    }
+    return $total * $rq2 / 1e6;
+}
+
+/** Nombre del grado de cobertura (número de radares que cubren una zona) para mostrarlo en el KML. */
+function nombreGradoCobertura(int $grado): string
+{
+    $nombres = array(1 => "mono", "doble", "triple", "cuádruple", "quíntuple", "séxtuple", "séptuple", "óctuple", "nónuple", "décuple");
+    return $nombres[$grado] ?? "{$grado} radares";
+}
+
+/** "1.234,5 km²" */
+function KML_formato_km2(float $km2): string
+{
+    return number_format($km2, 1, ',', '.') . " km²";
+}
+
+/** "12,3 %" */
+function KML_formato_porcentaje(float $parte, float $total): string
+{
+    return ($total > 0 ? number_format(100.0 * $parte / $total, 1, ',', '.') : "0,0") . " %";
+}
+
+/** "FL100 (3.048 m)" */
+function KML_formato_nivel(int $fl): string
+{
+    return "FL" . str_pad((string) $fl, 3, "0", STR_PAD_LEFT) . " (" . number_format($fl * 100.0 * BERTA_FEET_TO_METERS, 0, ',', '.') . " m)";
+}
+
+/**
+ * HTML de la descripción de un polígono: una línea por campo ("Área" => "1.234,5 km²") y, detrás, un HTML
+ * adicional (la tabla del resumen de áreas). KML_normalized2KML lo mete en <description>.
+ *
+ * @param array<string, string> $campos etiqueta => valor, en texto plano
+ */
+function KML_descripcion(array $campos, string $extra = ""): string
+{
+    $lineas = array();
+    foreach ($campos as $etiqueta => $valor) {
+        $lineas[] = "<b>" . htmlspecialchars((string) $etiqueta) . ":</b> " . htmlspecialchars($valor);
+    }
+    return implode("<br>", $lineas) . $extra;
+}
+
+/**
+ * Tabla HTML con el resumen de áreas de un nivel de vuelo: km² y porcentaje de la unión por grado de cobertura
+ * (mono, doble, triple...), y la unión de todos los radares.
+ *
+ * @param array<int, float> $areasPorGrado grado => km² de la zona cubierta por exactamente ese número de radares
+ */
+function KML_tabla_resumen_areas(array $areasPorGrado, float $areaUnion, int $fl): string
+{
+    ksort($areasPorGrado);
+    $html = "<p><b>Resumen de áreas " . htmlspecialchars(KML_formato_nivel($fl)) . "</b></p>" .
+        "<table border=\"1\" cellpadding=\"3\" cellspacing=\"0\">" .
+        "<tr><th>Cobertura</th><th>Radares</th><th>Área</th><th>% de la unión</th></tr>";
+    foreach ($areasPorGrado as $grado => $area) {
+        $html .= "<tr><td>" . htmlspecialchars(nombreGradoCobertura($grado)) . "</td><td align=\"right\">{$grado}</td>" .
+            "<td align=\"right\">" . KML_formato_km2($area) . "</td>" .
+            "<td align=\"right\">" . KML_formato_porcentaje($area, $areaUnion) . "</td></tr>";
+    }
+    $html .= "<tr><td><b>unión</b></td><td align=\"right\">≥1</td><td align=\"right\"><b>" . KML_formato_km2($areaUnion) . "</b></td>" .
+        "<td align=\"right\">100,0 %</td></tr></table>";
+    return $html;
+}
+
+/**
  * Solo genera el KML necesario para un polígono
  * @param string $altMode "clampToGround|clampToSeaFloor|RelativeToGround|absolute" (ENTRADA)
+ * @param string $descripcion HTML del globo del polígono (ver KML_descripcion), vacío para no poner descripción
  */
-function KML_normalized2KML(array $multi_polygons, int $coverageLevel, array $sensors, int $fl, string $altMode = "clampToGround")
+function KML_normalized2KML(array $multi_polygons, int $coverageLevel, array $sensors, int $fl, string $altMode = "clampToGround", string $descripcion = "")
 {
     KML_check_coverage_levels($coverageLevel);
     $flm = round($fl * 100.0 * BERTA_FEET_TO_METERS, 2);
@@ -97,9 +210,15 @@ function KML_normalized2KML(array $multi_polygons, int $coverageLevel, array $se
     $radarWithFl = implode(',', $sensors) . "-" . $flWithPad;
     $kml = "";
 
+    // Snippet vacío: sin él, Google Earth copia las primeras líneas de la descripción bajo el nombre en la lista
+    $kmlDescripcion = ("" === $descripcion) ? "" :
+        PHP_EOL . "    <Snippet maxLines=\"0\"></Snippet>" .
+        PHP_EOL . "    <description><![CDATA[" . str_replace("]]>", "]]&gt;", $descripcion) . "]]></description>";
+
     $kmlPlacemark =    "  <Placemark>" .
         PHP_EOL . "    <name>{$radarWithFl}</name>" .
         PHP_EOL . "    <visibility>0</visibility>" .
+        $kmlDescripcion .
         PHP_EOL . "    <styleUrl>#transparentPoly-{$coverageLevel}</styleUrl>" .
         PHP_EOL . "    <MultiGeometry>";
 
@@ -402,7 +521,11 @@ function pointInPolygon(float $y, float $x, array &$poly, int $n): bool
     return $inside;
 }
 
-function KML_write(string $filename, string $FL, string $content, bool $disableKmz = false)
+/**
+ * @param array<string, string> $adjuntos ficheros que usa el KML (nombre => contenido), como la imagen de la
+ *        leyenda: van dentro del KMZ o, con KML, al lado del fichero, porque el KML los cita por ruta relativa
+ */
+function KML_write(string $filename, string $FL, string $content, bool $disableKmz = false, array $adjuntos = array())
 {
 
     if (true === $disableKmz || !class_exists('ZipArchive')) {
@@ -412,6 +535,13 @@ function KML_write(string $filename, string $FL, string $content, bool $disableK
             logger(" E> Problema al guardar {$filename}{$FL}.kml");
             exit(-1);
             //return false;
+        }
+        foreach ($adjuntos as $nombre => $datos) {
+            $ruta = dirname("{$filename}{$FL}") . DIRECTORY_SEPARATOR . $nombre;
+            if (false === @file_put_contents($ruta, $datos)) {
+                logger(" E> Problema al guardar {$ruta}");
+                exit(-1);
+            }
         }
 
         return true;
@@ -427,6 +557,12 @@ function KML_write(string $filename, string $FL, string $content, bool $disableK
         exit(-1);
     }
     // dentro del zip solo el nombre del fichero, sin la ruta
+    foreach ($adjuntos as $nombre => $datos) {
+        if (!$zip->addFromString($nombre, $datos)) {
+            logger(" E> Problema al añadir {$nombre} a {$base}.kmz");
+            exit(-1);
+        }
+    }
     if (!$zip->addFromString(basename($base) . ".kml", $content) || !$zip->close()) {
         logger(" E> Problema al guardar {$base}.kmz");
         exit(-1);

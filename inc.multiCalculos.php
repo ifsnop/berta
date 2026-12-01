@@ -97,16 +97,6 @@ function multicobertura(array &$coberturas, int $fl, array $calculoMode): false|
 	// celdas = zonas cubiertas exactamente por un conjunto de radares, más la unión de todos
 	$refinado = multi_refinamiento($mr_polygons, $flWithPad);
 
-	logger(" I> Creando cobertura única/suma");
-	$normalized = KML_normalizePolygonsForKML($refinado['union']->getArray());
-	$kml_unica = KML_normalized2KML($normalized, 0, $sensores, $fl);
-	$kml_unica = KML_create_folder('unica', $kml_unica);
-
-	// si se selecciona única, sólo se genera la única y se vuelve.
-	if (isset($calculoMode['multiradar_unica']) && true === $calculoMode['multiradar_unica']) {
-		return $kml_unica;
-	}
-
 	// agrupar las celdas por número de radares que las cubren (mono, doble, triple...)
 	$celdas_por_nivel = array();
 	foreach ($refinado['celdas'] as $nombre_grupo_sensores => $poligono) {
@@ -114,20 +104,77 @@ function multicobertura(array &$coberturas, int $fl, array $calculoMode): false|
 	}
 	ksort($celdas_por_nivel);
 
+	// resumen de áreas: km² de cada celda, de cada grado de cobertura (suma de sus celdas, que no se solapan)
+	// y de la unión. Va en la descripción de cada polígono.
+	$celdas_normalizadas = array();
+	$areas_celdas = array();
+	$areas_por_grado = array();
+	foreach ($celdas_por_nivel as $numero_solape => $celdas) {
+		ksort($celdas);
+		$celdas_por_nivel[$numero_solape] = $celdas;
+		$areas_por_grado[$numero_solape] = 0.0;
+		foreach ($celdas as $nombre_grupo_sensores => $poligono) {
+			$celdas_normalizadas[$nombre_grupo_sensores] = KML_normalizePolygonsForKML($poligono->getArray());
+			$areas_celdas[$nombre_grupo_sensores] = areaElipsoideKm2($celdas_normalizadas[$nombre_grupo_sensores]);
+			$areas_por_grado[$numero_solape] += $areas_celdas[$nombre_grupo_sensores];
+		}
+	}
+	$normalized = KML_normalizePolygonsForKML($refinado['union']->getArray());
+	$area_union = areaElipsoideKm2($normalized);
+	$resumen_grados = array();
+	foreach ($areas_por_grado as $numero_solape => $area) {
+		$resumen_grados[] = nombreGradoCobertura($numero_solape) . " " . sprintf('%.1f', $area);
+	}
+	logger(" I> Áreas FL{$flWithPad} (km²): " . implode(", ", $resumen_grados) . "; unión " . sprintf('%.1f', $area_union));
+	$tabla_resumen = KML_tabla_resumen_areas($areas_por_grado, $area_union, $fl);
+	$lista_sensores = implode(", ", $sensores);
+	$nivel = KML_formato_nivel($fl);
+
+	logger(" I> Creando cobertura única/suma");
+	$descripcion = KML_descripcion(array(
+		"Radares" => $lista_sensores,
+		"Cobertura" => "unión de " . count($sensores) . " radares",
+		"Nivel" => $nivel,
+		"Área" => KML_formato_km2($area_union),
+	), $tabla_resumen);
+	$kml_unica = KML_normalized2KML($normalized, 0, $sensores, $fl, "clampToGround", $descripcion);
+	$kml_unica = KML_create_folder('unica', $kml_unica);
+
+	// si se selecciona única, sólo se genera la única y se vuelve.
+	if (isset($calculoMode['multiradar_unica']) && true === $calculoMode['multiradar_unica']) {
+		return $kml_unica;
+	}
+
 	$timerCapas = microtime(true);
 	foreach ($celdas_por_nivel as $numero_solape => $celdas) {
 		$coverageNames_fixed = ($numero_solape >= count($coverageNames)) ? "de más de {$numero_solape}" : $coverageNames[$numero_solape];
 		logger(" N> == Cobertura $coverageNames_fixed: " . count($celdas) . " zonas");
-		ksort($celdas);
+		$grado = nombreGradoCobertura($numero_solape) . " ({$numero_solape} radar" . (1 == $numero_solape ? "" : "es") . ")";
 		foreach ($celdas as $nombre_grupo_sensores => $poligono) {
-			$normalized = KML_normalizePolygonsForKML($poligono->getArray());
-			$coverages_per_level_KML[$numero_solape][$nombre_grupo_sensores] =
-				KML_normalized2KML($normalized, $numero_solape, explode(',', $nombre_grupo_sensores), $fl);
+			$descripcion = KML_descripcion(array(
+				"Radares" => str_replace(",", ", ", $nombre_grupo_sensores),
+				"Cobertura" => $grado,
+				"Nivel" => $nivel,
+				"Área" => KML_formato_km2($areas_celdas[$nombre_grupo_sensores]) . " (" .
+					KML_formato_porcentaje($areas_celdas[$nombre_grupo_sensores], $area_union) . " de la unión)",
+			));
+			$coverages_per_level_KML[$numero_solape][$nombre_grupo_sensores] = KML_normalized2KML(
+				$celdas_normalizadas[$nombre_grupo_sensores], $numero_solape, explode(',', $nombre_grupo_sensores), $fl,
+				"clampToGround", $descripcion
+			);
 		}
 		// polígono único del nivel: las celdas de un mismo nivel no se solapan
 		$union_nivel = (1 == count($celdas)) ? reset($celdas) : MR\Algorithm::unionMany(array_values($celdas));
 		$normalized = KML_normalizePolygonsForKML($union_nivel->getArray());
-		$union_coverage_per_level_KML[$numero_solape] = KML_normalized2KML($normalized, $numero_solape, [(string) $numero_solape], $fl);
+		$descripcion = KML_descripcion(array(
+			"Radares" => $lista_sensores,
+			"Cobertura" => $grado . ", " . count($celdas) . " zona" . (1 == count($celdas) ? "" : "s"),
+			"Nivel" => $nivel,
+			"Área" => KML_formato_km2($areas_por_grado[$numero_solape]) . " (" .
+				KML_formato_porcentaje($areas_por_grado[$numero_solape], $area_union) . " de la unión)",
+		), $tabla_resumen);
+		$union_coverage_per_level_KML[$numero_solape] = KML_normalized2KML($normalized, $numero_solape, [(string) $numero_solape], $fl,
+			"clampToGround", $descripcion);
 	}
 	logger(" I> Capas multiradar FL{$flWithPad}: " . count($celdas_por_nivel) . " niveles, " . count($refinado['celdas']) .
 		" zonas, " . sprintf('%.2f', microtime(true) - $timerCapas) . "s");

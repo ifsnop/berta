@@ -10,12 +10,12 @@ El usuario pide propuestas de mejora, sobre todo opciones adicionales para la sa
 - **Cálculo:** las zonas exactas por conjunto de radares ya existen tras el refinamiento (`multi_refinamiento()`). Varias salidas nuevas salen casi gratis a partir de ellas.
 
 ## Fase 1 — Salida multiradar (bajo coste, alto valor). Propuesta para implementar primero
-1. **Resumen de áreas** (`--resumen`, activado por defecto con `-2`): `resumen.csv` en el directorio del conjunto, con una fila por nivel de vuelo y columnas de km² por grado de cobertura (mono, doble, triple…), unión total y zona exclusiva de cada radar. Las mismas cifras van en la `<description>` de cada polígono (radares, grado, nivel y área en km²). El área se calcula sobre el elipsoide a partir de los anillos ya normalizados.
+1. **Resumen de áreas** — *hecho en parte (2026-12-01): las áreas en km² por grado y nivel ya van en la `<description>` de cada polígono (monoradar, celdas, unión por grado y única con la tabla del nivel), medidas sobre el elipsoide WGS84 (`areaElipsoideKm2()`). Falta `resumen.csv` y la zona exclusiva de cada radar.* Propuesta original: (`--resumen`, activado por defecto con `-2`): `resumen.csv` en el directorio del conjunto, con una fila por nivel de vuelo y columnas de km² por grado de cobertura (mono, doble, triple…), unión total y zona exclusiva de cada radar. Las mismas cifras van en la `<description>` de cada polígono (radares, grado, nivel y área en km²). El área se calcula sobre el elipsoide a partir de los anillos ya normalizados.
 2. **Cobertura «al menos k»** (`--al-menos=2[,3…]`): nueva carpeta `multiradar-al-menos` con la unión de los grados ≥ k. Responde directamente a «¿dónde tengo redundancia?». Sale de unir las capas por grado que ya existen.
 3. **Dependencia de un radar (N−1)** (`--dependencia`): carpeta con, para cada radar, la zona que **solo** cubre él (se pierde si falla) y la zona doble en la que participa (pasa a simple si falla). Sale directamente de las zonas del refinamiento.
 4. **Selección de capas** (`--capas=unica,directa,inversa,union,mono,al-menos,dependencia`; por defecto, las de ahora): con muchos radares el fichero pesa mucho (3 MB con 9 radares), y casi siempre se mira solo la unión por grado.
 5. **Presentación en Google Earth:**
-   - una leyenda de colores por grado (`ScreenOverlay`);
+   - ~~una leyenda de colores por grado (`ScreenOverlay`)~~ — *hecho (2026-12-01): `leyenda.png` (mono a cuádruple o más) dentro del KMZ o junto al KML, dibujada en `inc.leyenda.php` sin GD; no se pone con `-u`*;
    - estilos para el quíntuple y grados superiores;
    - las capas principales visibles al abrir (`--visible=union`).
 
