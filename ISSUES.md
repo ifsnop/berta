@@ -47,7 +47,8 @@ Aliases from the maths review: E1 = M1, E2 = M5, S1 = E3, S3 = X6. P3 needs no c
 
 - **Where:** `create_muro()`, `inc.calculos.php:163`.
 - **Status:** Change 6A rewrote `create_muro()` to return a list of points with the capped point on the
-  range line. It had no visible effect before (140 of 1,800 runs for monflorite, both points above FL400),
+  range line. The wall, the bug, the fix, test vectors and a review checklist are in
+  [`docs/range-wall-e7.md`](docs/range-wall-e7.md). It had no visible effect before (140 of 1,800 runs for monflorite, both points above FL400),
   so the checker cannot observe the fix and reports MANUAL: confirm in code review.
 
 ## Screening interpretation and Earth model (Q1, Q2, E4, P2)

@@ -105,7 +105,7 @@ Consequences for an implementation:
     is the sight line from the radar through that node (SRS 3.4.7, end). Extend that line until it meets
     the range limit of the flight level, then add a vertical wall to the maximum height
     (`BERTA_MAX_WALL_HEIGHT` = 32,714.4 m). BERTA does this only when the last node is below 30 km
-    (`create_muro()`).
+    (`create_muro()`; details, the E7 fix and test vectors in [`range-wall-e7.md`](range-wall-e7.md)).
 - Only visible nodes are written; invisible sections are not.
 
 Evidence in sesolles (720 azimuths, 342,917 nodes): the first node of every azimuth is at −5.0°
