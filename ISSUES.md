@@ -5,7 +5,7 @@ data), with the proposed fix for each one and what has been fixed since.
 
 - **Live status:** `php tests/verify_fixes.php` tests every item by running BERTA and comparing with an
   independent reference, and writes the result to [`tests/fix-status.md`](tests/fix-status.md). Use
-  `--only=O5,E7` for single items, `--quick` to skip the slow speed tests. See [`tests/README.md`](tests/README.md).
+  `--only=E7,R1` for single items, `--quick` to skip the slow speed tests. See [`tests/README.md`](tests/README.md).
 - **Decisions** (Q items) are recorded in `tests/fix-decisions.json`.
 - **Regression against PREDICT** (item R1): BERTA's coverage is compared with the GeoTIFF exports of PREDICT
   in `tests/predict/` (`php tests/predict_geotiff_compare.php`; add sensors and levels in `cases.json`).
@@ -15,7 +15,7 @@ data), with the proposed fix for each one and what has been fixed since.
   written so that other implementations (MATLAB) can reproduce it.
 - Line numbers are for the code as of 30 November 2026.
 
-**Status — 1 December 2026:** 34 fixed (including the PREDICT regression test R1), 1 open (O5), 1 to confirm in review (E7).
+**Status — 1 December 2026:** 35 fixed (including the PREDICT regression test R1), none open, 1 to confirm in review (E7).
 
 Aliases from the maths review: E1 = M1, E2 = M5, S1 = E3, S3 = X6. P3 needs no change.
 
@@ -23,23 +23,7 @@ Aliases from the maths review: E1 = M1, E2 = M5, S1 = E3, S3 = X6. P3 needs no c
 
 | ID | Area | Issue | Proposed fix |
 | --- | --- | --- | --- |
-| [O5](#o5) | Code | Dead code | delete |
 | [E7](#e7) | Maths | Capped wall point moved off the range line | fixed in code; confirm in review |
-
-#### O5
-
-**Dead code.**
-
-- **Where:**
-  - `inc.calculos.php`: `marchingSquares` (`:632`), `midpoint`, `buildPolygonsFromSegments`, `tracePolygon`,
-    `pointKey`, `edgeKey` (about 220 lines, all ending in `die()`);
-  - `inc.multiCalculos.php`: `create_unica` (`:61`), `populate_cache` (`:242`), `cache_operation` (`:333`), no
-    longer called since Changes 7 and 8, and the `cache/polygons/` folder they wrote;
-  - `inc.auxiliares.php`: `getCached` (`:12`, only the removed `calcula_vertices_interseccion()` used it) and
-    `countSetBits` (`:79`, would crash on its `global` line);
-  - `EtaEstimator.php`, loaded at `main.php:27` but unused.
-- **Effect:** noise for readers and PHPStan.
-- **Fix:** delete them, and `cache/polygons/` wherever BERTA runs.
 
 #### E7
 
@@ -104,6 +88,7 @@ sesolles; details, formulas, evidence and test vectors in
 | O2 | Multi output was `RESULTADOS/MULTI/<FL>.kml` for every radar set, so each run replaced the last, and an empty `MULTI/<FL>/` was created. Now one directory per set, `RESULTADOS/MULTI/<short names>/<FL>.kml` (short name = first 4 characters + last one, `-psr` kept: `alcoa_monfe_para1`), with `sensores.txt` listing the full names; an 8-character hash is added when short names clash. Radars keep their full names inside the KML | `directorioMultiradar()` · 1 Dec 2026 |
 | O3 | `--screening-file` missing its `:` | `161aa2b` |
 | O4 | Help listed `--rascal`, `--no-rascal` and `-p`, which did not work | `f2f3bb1` |
+| O5 | Dead code: `marchingSquares`, `midpoint`, `buildPolygonsFromSegments`, `tracePolygon`, `pointKey`, `edgeKey` (about 220 lines ending in `die()`), `create_unica`, `populate_cache`, `cache_operation` (unused since Changes 7 and 8), `getCached`, `countSetBits` and `EtaEstimator.php` (loaded, never used); 435 lines removed. Outputs byte-identical; PHPStan 15 → 2 findings | deleted · 1 Dec 2026 |
 | O6 | `sesolles.rdb` pointed to a missing `.scr` | data · `2501f6f` |
 | O7 | Rule added during the fixes: a level without coverage produces no map file, above or below the radar | Change 5c · `a3a0207` |
 | E3 / S1 | Fragile polygon union below the radar (20 m overlap, rounded azimuths): 0.02–0.2% of points wrong | Change 6D · 30 Nov 2026 |
@@ -147,7 +132,7 @@ Measured results (calculation only unless stated):
 | Polygons vs. per-azimuth intervals, 8 cases × 5,000 points | 0.02–0.2% wrong below radar | 0.00% |
 | Multi-radar layers vs. point sampling (9 radars, 20,000 points) | 53% wrong with a warm cache from another radar set | 0% |
 | Vertex position vs. PREDICT model (sesolles FL300) | up to ~900 m | 0.00 m |
-| PHPStan findings | 27 | 16 (debug `if`s and the dead code of O5) |
+| PHPStan findings | 27 | 2 (a debug `if` and an unreachable line in `getRadars()`) |
 
 Caches: `BERTA_VERSION_CACHE` is 2, so single-radar caches from before these changes are recomputed
 automatically. Multi-radar results now go to `cache/multi/`; `cache/polygons/` can be deleted.

@@ -25,7 +25,6 @@ require_once('inc.auxiliares.php');
 require_once('inc.calculos.php');
 require_once('inc.guardar.php');
 require_once('inc.multiCalculos.php');
-require_once('EtaEstimator.php');
 require_once('vendor/autoload.php');
 
 use Ifsnop\MartinezRueda as MR;

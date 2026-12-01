@@ -62,7 +62,7 @@ $ITEMS = [
     ['O2', 'Output/options', 'Multi output name without the radar set (overwritten every run)', 'directorioMultiradar()', 'check_O2', false],
     ['O3', 'Output/options', '--screening-file long option unusable (missing ":")', 'commit 161aa2b', 'check_O3', false],
     ['O4', 'Output/options', 'Help lists options that do not work (--rascal, --no-rascal, -p)', 'commit f2f3bb1', 'check_O4', false],
-    ['O5', 'Output/options', 'Dead code (functions never called, EtaEstimator)', 'partly (Change 6 removes old functions)', 'check_O5', false],
+    ['O5', 'Output/options', 'Dead code (functions never called, EtaEstimator)', 'deleted', 'check_O5', false],
     ['O6', 'Output/options', 'Radar data: .rdb pointing to a missing .scr (sesolles)', 'data, not code', 'check_O6', false],
     ['O7', 'Output/options', 'A level without coverage must not produce a KML (above or below the radar, or from an old cache)', 'Change 5c', 'check_O7', false],
     ['E3', 'Maths', 'Fragile polygon union (20 m overlap, rounding): wrong points below the radar (= S1)', 'Change 6D', 'check_E3', false],

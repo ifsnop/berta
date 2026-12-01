@@ -3,18 +3,6 @@ declare(strict_types=1);
 
 use Ifsnop\MartinezRueda as MR;
 
-/*
-// Quick test code
-$region_a =  [[[0,0], [0,1], [1,1], [1,0]]];
-$region_b = [[[1,0], [2,0], [2,1], [1,1]]];
-$pa = MR\Polygon::create()->fillFromArray($region_a);
-$pb = MR\Polygon::create()->fillFromArray($region_b);
-$result = MR\Algorithm::union($pa, $pb)->getArray();
-print_r($result);
-exit(0);
-
-*/
-
 /**
  * Inicializa un array con las coberturas en polígonos Martinez-Rueda
  * y una lista de sensores que tienen polígonos válidos. 
@@ -51,23 +39,6 @@ function init_polygons(array $coberturas)
 		return false;
 	}
 	return array('sensores' => $sensores, 'mr_polygons' => $mr_polygons);
-}
-
-/**
- * Genera la cobertura suma de todos los radares
- * Devuelve un array normalizado
- *
- */
-function create_unica(array $mr_polygons, string $sensores, string $flWithPad): array
-{
-	$timer = microtime(true);
-	logger(" D> Generando cobertura única");
-	// function cache_operation(MR\Polygon $polygon1, MR\Polygon $polygon2, string $nombre_grupo_sensores, string $operation): MR\Polygon
-	// $p_mr1 = MR\Algorithm::unionMany($mr_polygons);
-	$p_mr1 = cache_operation($mr_polygons, null, $sensores, 'unionMany', $flWithPad);
-	$normalized = KML_normalizePolygonsForKML($p_mr1->getArray());
-	logger(" V> Finalizada cobertura única: " . round(microtime(true) - $timer, 3) . "s");
-	return $normalized;
 }
 
 /**
@@ -228,144 +199,6 @@ function multicobertura(array &$coberturas, int $fl, array $calculoMode): false|
 	logger(" V> Fin del cálculo de la cobertura multiradar, duración " . timer_unidades($timer_diff));
 		
 	return $kml;
-}
-
-/**
- * Función que genera la cache de intersecciones y sumas de radares, para poder calcular
- * la cobertura multiradar de forma más eficiente.
- * 
- * No se puede optimizar usando las funciones de unionMany y DifferenceMany porque
- * necesitamos guardar todos los resultados intermedios, dado que los usaremos más adelante
- * @param array $vsr array de variaciones sin repetición
- * @param int $vsr_count número total de combinaciones
- * @param array $mr_polygons array de polígonos Martinez-Rueda por radar
- * @param array &$sensores_interseccion_cache array de cache de intersecciones (referencia)
- * @param array &$sensores_suma_cache array de cache de sumas (referencia)
- * @return bool true si se ha generado la cache correctamente, false si no.
- * 
- */
-function populate_cache(array $vsr, int $vsr_count, array &$mr_polygons, array &$sensores_interseccion_cache, array &$sensores_suma_cache, string $flWithPad)
-{
-	$sensores_interseccion_cache = array();
-	$sensores_suma_cache = array();
-
-	$count = 1;
-	$debug = false;
-
-	foreach ($vsr as $numero_solape => $grupo_solape) {
-		logger(" N> == Calculando cache para cobertura nivel {$numero_solape}"); // mono, doble, triple, etc...
-
-		foreach ($grupo_solape as $grupo_sensores) {
-			logger("$count/$vsr_count ", false);
-			$count++;
-			// print json_encode($grupo_radares) . " ";
-			$count_grupo_sensores = count($grupo_sensores);
-			// $grupo_sensores ya viene ordenado: clave canónica garantizada,
-            // dos grupos con los mismos sensores generan siempre la misma clave.
-			$nombre_grupo_sensores_suma = implode('+', $grupo_sensores);
-			$nombre_grupo_sensores_interseccion = implode('^', $grupo_sensores);
-
-			// Evita recalcular si este conjunto exacto ya salió en otra
-            // rama (otro nivel de solape, otro grupo) con el mismo resultado.
-            if (isset($sensores_interseccion_cache[$nombre_grupo_sensores_interseccion])
-                && isset($sensores_suma_cache[$nombre_grupo_sensores_suma])) {
-                if ($debug) logger(" D> hit directo de grupo completo: $nombre_grupo_sensores_interseccion");
-                continue;
-            }
-
-
-			// cacheamos en funcion de cuantos radares haya.
-			// si es solo uno, es directo
-			if ($count_grupo_sensores == 1) {
-				$result_interseccion = $mr_polygons[$grupo_sensores[0]];
-				$result_suma = $mr_polygons[$grupo_sensores[0]];
-				// si son dos radares, hay que coger los dos (serán los dos primeros)
-			} else if ($count_grupo_sensores == 2) { // estos nunca estarán en caché
-				// PRIMERO CACHEAMOS LA INTERSECCION
-				$subject = $mr_polygons[$grupo_sensores[0]];
-				$clipping = $mr_polygons[$grupo_sensores[1]];
-				// CACHEAR AQUI!!!!!
-				$result_interseccion = cache_operation($subject, $clipping, $nombre_grupo_sensores_interseccion, 'intersect', $flWithPad); //MR\Algorithm::intersect($subject, $clipping);
-				// LUEGO CACHEAMOS LA SUMA
-				$result_suma = cache_operation($subject, $clipping, $nombre_grupo_sensores_suma, 'union', $flWithPad); //MR\Algorithm::union($subject, $clipping);
-			} else { // 3 o más
-				// los anteriores ya están en la caché, sólo hay que calcular la suma/intersección con el nuevo
-				// se cogen todos los radares menos el último y se generan dos listas, subgrupo y el resto.
-				$subgrupo_sensores = array_slice(
-					$grupo_sensores,
-					0,
-					$count_grupo_sensores - 1
-				);
-				// nombre del último radar, para la intersección
-				$ultimo_sensor = $grupo_sensores[$count_grupo_sensores - 1]; // resto
-				$nombre_subgrupo_sensores_interseccion = implode('^', $subgrupo_sensores);
-				$nombre_subgrupo_sensores_suma = implode('+', $subgrupo_sensores);
-
-				$clipping = $mr_polygons[$ultimo_sensor];
-				$subject = $sensores_interseccion_cache[$nombre_subgrupo_sensores_interseccion];
-				if ($debug)
-					logger(" D> retrieved interseccion_cache: {$nombre_subgrupo_sensores_interseccion} md5: " . md5(serialize($subject)));
-				$result_interseccion = cache_operation($subject, $clipping, $nombre_grupo_sensores_interseccion, 'intersect', $flWithPad);
-				if ($debug)
-					logger(" D> stored interseccion_cache: $nombre_grupo_sensores_interseccion md5: " . md5(serialize($result_interseccion)));
-
-				$subject = $sensores_suma_cache[$nombre_subgrupo_sensores_suma];
-				if ($debug)
-					logger(" D> retrieved suma_cache: {$nombre_subgrupo_sensores_suma} md5: " . md5(serialize($subject)));
-				$result_suma = cache_operation($subject, $clipping, $nombre_grupo_sensores_suma, 'union', $flWithPad);
-				if ($debug)
-					logger(" D> stored suma_cache: $nombre_grupo_sensores_suma md5: " . md5(serialize($result_suma)));
-			}
-			if ( $debug ) {
-				logger("radares para interseccion: " . $nombre_grupo_sensores_interseccion . " ", false);
-				logger("radares para suma: " . $nombre_grupo_sensores_suma . " ", false);
-			}
-
-			$sensores_interseccion_cache[$nombre_grupo_sensores_interseccion] = $result_interseccion;
-			$sensores_suma_cache[$nombre_grupo_sensores_suma] = $result_suma;
-		}
-		logger(PHP_EOL, false);
-	}
-	if ($debug) {
-		foreach (array_keys($sensores_interseccion_cache) as $k)
-			logger(" D> cache interseccion: $k");
-		foreach (array_keys($sensores_suma_cache) as $k)
-			logger(" D> cache suma: $k");
-	}
-	return true;
-}
-
-function cache_operation(array|MR\Polygon $polygon1, ?MR\Polygon $polygon2, string $nombre_grupo_sensores, string $operation, string $nivelVuelo): MR\Polygon
-{
-	// La clave depende de la operación, del nivel y del CONTENIDO de los polígonos de entrada, no del nombre:
-	// otro conjunto de radares, un -m, el cono o un screening nuevo dan polígonos distintos y, por tanto,
-	// otra clave, así que nunca se reutiliza un resultado que no corresponde (X1, X2). El nombre sólo
-	// sirve para los logs.
-	$sha1 = sha1($operation . '|' . $nivelVuelo . '|' . sha1(serialize($polygon1)) . '|' .
-		(null === $polygon2 ? '-' : sha1(serialize($polygon2))));
-	$pathname = "cache" . DIRECTORY_SEPARATOR . "polygons" . DIRECTORY_SEPARATOR . $sha1[0] . $sha1[1] . DIRECTORY_SEPARATOR;
-	$filename = $pathname . $sha1 . ".json";
-	if (is_file($filename)) {
-		//logger(" D> Recuperando {$operation} de diskcache: {$nombre_grupo_sensores}");
-		$cached = unserialize(
-			file_get_contents($filename),
-			['allowed_classes' => [Ifsnop\MartinezRueda\Polygon::class, Ifsnop\MartinezRueda\Point::class]]
-		);
-		if (false !== $cached) {
-			//logger(" D> Cache HIT!");
-			return $cached;
-		}
-	}
-
-	if (null === $polygon2) {
-		$result = MR\Algorithm::$operation($polygon1);
-	} else {
-		$result = MR\Algorithm::$operation($polygon1, $polygon2);
-	}
-	//logger(" D> Cache MISS! Guardando {$operation} en diskcache: {$nombre_grupo_sensores}");
-	crearCarpetaResultados($pathname);
-	file_put_contents($filename, serialize($result));
-	return $result;
 }
 
 /**

@@ -2,22 +2,6 @@
 declare(strict_types=1);
 
 /**
- * Obtiene un valor cacheado o lo calcula si no existe.
- *
- * @param array  &$cache     Array de caché (pasado por referencia)
- * @param string  $key       Clave de caché
- * @param callable $compute  Función que calcula y devuelve el valor
- * @return mixed             Valor cacheado o recién calculado
- */
-function getCached(array &$cache, string $key, callable $compute)
-{
-    if (!isset($cache[$key])) {
-        $cache[$key] = $compute();
-    }
-    return $cache[$key];
-}
-
-/**
  * Indica si un resultado de cobertura tiene al menos un anillo con área (3 o más puntos).
  * false, null, [] y [[]] (anillo vacío, como el de cachés antiguas) significan "sin cobertura".
  *
@@ -69,30 +53,6 @@ function firmaCacheMono(array $radar, bool $cono): string
 function convertBytes(float $size) {
         $unit = array('b', 'Kb', 'Mb', 'Gb', 'Tb', 'Pb');
         return @round($size / pow(1024, ($i = (int)floor(log($size, 1024)))), 1) . '' . $unit[$i];
-}
-
-/*
- * Count set bits by pre-storing count set bits in nibbles.
- * @param int number to count bits set to '1'
- * @return int number of bits set to '1'
- */
-function countSetBits(int $num) {
-    $num_to_bits = array(0, 1, 1, 2, 1, 2, 2, 3,
-                     1, 2, 2, 3, 2, 3, 3, 4);
-
-    global $num_to_bits;
-    $nibble = 0;
-    if (0 == $num)
-        return $num_to_bits[0];
-
-    // Find last nibble
-    $nibble = $num & 0xf;
-
-    // Use pre-stored values to find count
-    // in last nibble plus recursively add
-    // remaining nibbles.
-    return $num_to_bits[$nibble] +
-           countSetBits($num >> 4);
 }
 
 /*
