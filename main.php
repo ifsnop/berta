@@ -73,9 +73,6 @@ function printHelp()
     print "-1 (default)             | --monoradar (default)" . PHP_EOL;
     print "-2                       | --multiradar" . PHP_EOL;
     print "   -u                    | --unica (multicobertura como una sola suma de todas)" . PHP_EOL;
-//    print "   -r (default)          | --rascal (multicobertura estilo rascal)" . PHP_EOL;
-//    print "                         | --no-rascal" . PHP_EOL;
-//    print "   -p                    | --parcial (multicobertura por radar y tipo->mono,doble,triple...)" . PHP_EOL;
     print "-f                       | --force (ignora cache)" . PHP_EOL;
     print "-l                       | --list (lista radares disponibles)" . PHP_EOL;
     print "-d                       | --radar-data (path of radar_data.rbk, default ./spain.tsk)" . PHP_EOL;
@@ -95,7 +92,6 @@ function programaPrincipal(array $config)
     $shortopts .= "2"; // modo multiradar
     $shortopts .= "u"; // multi unica
     $shortopts .= "p"; // multi parcial
-    // $shortopts .= "r"; // multi rascal <- choca con radar name
     $shortopts .= "f"; // forzado (ignorar cache)
     $shortopts .= "l"; // list available radars
     $shortopts .= "d:"; // radar database path
@@ -104,7 +100,7 @@ function programaPrincipal(array $config)
     $shortopts .= "c"; // cálculo del cono
     $shortopts .= "z"; // desactiva kmz y genera kml
     $shortopts .= "k:"; // lee directamente un fichero de screening sin usar radar database
-    $longopts = array("radar-list:", "max-range:", "monoradar", "multiradar", "unica", "parcial", "rascal", "no-rascal", "force", "list", "radar-data:", "help", "steps:", "cone", "disable-kmz", "screening-file:");
+    $longopts = array("radar-list:", "max-range:", "monoradar", "multiradar", "unica", "parcial", "force", "list", "radar-data:", "help", "steps:", "cone", "disable-kmz", "screening-file:");
     $options = getopt($shortopts, $longopts);
     if (0 == count($options)) {
         printHelp();
@@ -203,21 +199,6 @@ function programaPrincipal(array $config)
                 $config['mode']['multiradar_unica'] = true;
                 logger(" I> Modo *multiradar con cobertura única* activado");
                 break;
-            /*
-            case 'rascal':
-                $calculosMode['rascal'] = true;
-                print "INFO calculo *multiradar al estilo rascal* activado" . PHP_EOL;
-                break;
-            case 'no-rascal':
-                $calculosMode['rascal'] = false;
-                print "INFO calculo *multiradar al estilo rascal* desactivado" . PHP_EOL;
-                break;
-            case 'p':
-            case 'parcial':
-                $calculosMode['parcial'] = true;
-                print "INFO calculo *multiradar por radares y tipo (mono,doble,triple...)* activado" . PHP_EOL;
-                break;
-    */
             case 'f':
             case 'force':
                 $config['force'] = true;
