@@ -1,0 +1,290 @@
+<?php
+declare(strict_types=1);
+
+/**
+ * Cálculo de varios niveles de vuelo en paralelo (-j N).
+ *
+ * Cada nivel se calcula sin depender de los demás, así que se reparten entre N procesos PHP que ejecutan este
+ * mismo main.php: el proceso k de N calcula los niveles min+(k-1)·paso, min+(k-1+N)·paso... con la opción -s
+ * de siempre (-s min+(k-1)·paso,max,N·paso). El coste de un nivel cambia poco de un nivel al siguiente, así que
+ * el reparto intercalado queda equilibrado sin cola de trabajo. Se usan procesos (proc_open) y no hilos: este
+ * PHP no tiene hilos (NTS) y cada proceso queda aislado.
+ *
+ * El proceso que lanza el usuario hace de coordinador: crea antes los directorios compartidos, lanza los
+ * procesos, reenvía sus líneas de log con una etiqueta [k/N], lleva la cuenta de niveles terminados (cada
+ * proceso escribe una marca por stdout al acabar un nivel) y, si uno falla, para los demás y dice qué niveles
+ * faltan. Las cachés y los KML se escriben con escribirAtomico() y las carpetas se crean con
+ * crearCarpetaResultados(), que admite que otro proceso las cree a la vez.
+ */
+
+/** Marca que un proceso de -j escribe por stdout al terminar un nivel, seguida del nivel de vuelo. */
+const BERTA_MARCA_NIVEL_TERMINADO = "BERTA-NIVEL-TERMINADO";
+/** Memoria aproximada de un proceso por cada radar (multiradar con 10 radares: unos 560 MB), para -j auto. */
+const BERTA_MEMORIA_POR_RADAR = 60 * 1024 * 1024;
+
+/** Número de niveles de vuelo de un barrido min,max,paso. */
+function numeroNiveles(array $fl): int
+{
+    if ($fl['step'] <= 0 || $fl['max'] < $fl['min']) {
+        return ($fl['max'] == $fl['min']) ? 1 : 0;
+    }
+    return intdiv($fl['max'] - $fl['min'], $fl['step']) + 1;
+}
+
+/** Núcleos disponibles para este proceso (nproc respeta la afinidad y los límites del contenedor). */
+function numeroNucleos(): int
+{
+    if ('Windows' === PHP_OS_FAMILY) {
+        return max(1, (int) getenv('NUMBER_OF_PROCESSORS'));
+    }
+    if (function_exists('shell_exec')) {
+        $n = (int) @shell_exec('nproc 2>/dev/null');
+        if ($n > 0) return $n;
+    }
+    if (is_readable('/proc/cpuinfo')) {
+        $n = preg_match_all('/^processor\s*:/m', (string) file_get_contents('/proc/cpuinfo'));
+        if ($n > 0) return $n;
+    }
+    if (function_exists('shell_exec')) {
+        $n = (int) @shell_exec('sysctl -n hw.ncpu 2>/dev/null');
+        if ($n > 0) return $n;
+    }
+    return 1;
+}
+
+/** Memoria disponible en bytes (MemAvailable de Linux), o null si no se sabe. */
+function memoriaDisponible(): ?int
+{
+    if (!is_readable('/proc/meminfo')) {
+        return null;
+    }
+    if (preg_match('/^MemAvailable:\s+(\d+)\s+kB/m', (string) file_get_contents('/proc/meminfo'), $m)) {
+        return (int) $m[1] * 1024;
+    }
+    return null;
+}
+
+/**
+ * Procesos para -j auto: tantos como núcleos, sin pasar del número de niveles ni de lo que cabe en el 80 % de la
+ * memoria disponible (BERTA_MEMORIA_POR_RADAR por radar y proceso).
+ */
+function trabajadoresAuto(int $radares, int $niveles): int
+{
+    $nucleos = numeroNucleos();
+    $n = min($nucleos, max(1, $niveles));
+    $libre = memoriaDisponible();
+    $detalle = "{$nucleos} núcleos";
+    if (null !== $libre) {
+        $porProceso = max(150 * 1024 * 1024, $radares * BERTA_MEMORIA_POR_RADAR);
+        $n = min($n, max(1, intdiv((int) ($libre * 0.8), $porProceso)));
+        $detalle .= ", " . sprintf('%.1f', $libre / 1024 ** 3) . " GB de memoria libre, ~" .
+            round($porProceso / 1024 ** 2) . " MB por proceso";
+    }
+    logger(" I> -j auto: {$n} procesos ({$detalle})");
+    return $n;
+}
+
+/** Argumentos de main.php para el proceso $k de $n, que calcula los niveles $min, $min+$paso... hasta $max. */
+function argumentosTrabajador(array $config, int $min, int $max, int $paso, int $k, int $n): array
+{
+    $args = array('-r', implode(' ', $config['sensores']), '-d', $config['radar-data'], '-s', "{$min},{$max},{$paso}");
+    if (!empty($config['mode']['monoradar'])) $args[] = '-1';
+    if (!empty($config['mode']['multiradar'])) $args[] = '-2';
+    if (!empty($config['mode']['multiradar_unica'])) $args[] = '-u';
+    if (-1 != $config['max-range']) array_push($args, '-m', (string) $config['max-range']);
+    if ($config['force']) $args[] = '-f';
+    if ($config['cone']) $args[] = '-c';
+    if ($config['disable-kmz']) $args[] = '-z';
+    $args[] = "--trabajador={$k}/{$n}";
+    return $args;
+}
+
+/** Línea de log de un proceso con su etiqueta detrás de la fecha: "2026-12-01 10:00:00.000 [2/4] I> ...". */
+function etiquetarLinea(string $linea, string $etiqueta): string
+{
+    if (preg_match('/^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3})(.*)$/s', $linea, $m)) {
+        return "{$m[1]} [{$etiqueta}]{$m[2]}";
+    }
+    return "[{$etiqueta}] {$linea}";
+}
+
+/** "45,2 s", "3 min 05 s", "1 h 02 min" */
+function formatoDuracion(float $segundos): string
+{
+    if ($segundos < 60) {
+        return number_format($segundos, 1, ',', '.') . " s";
+    }
+    $s = (int) round($segundos);
+    if ($s < 3600) {
+        return intdiv($s, 60) . " min " . str_pad((string) ($s % 60), 2, "0", STR_PAD_LEFT) . " s";
+    }
+    return intdiv($s, 3600) . " h " . str_pad((string) intdiv($s % 3600, 60), 2, "0", STR_PAD_LEFT) . " min";
+}
+
+/**
+ * Progreso de un barrido: tiempo transcurrido y restante (como mucho una línea cada BERTA_PROGRESO_SEGUNDOS)
+ * y resumen final. En un proceso de -j sólo escribe la marca de nivel terminado; el coordinador lleva la cuenta.
+ */
+final class ProgresoNiveles
+{
+    private float $inicio;
+    private float $ultimaLinea = 0.0;
+    private int $hechos = 0;
+
+    public function __construct(private int $total, private int $procesos = 1, private ?string $trabajador = null)
+    {
+        $this->inicio = microtime(true);
+    }
+
+    public function terminado(int $fl): void
+    {
+        if (null !== $this->trabajador) {
+            // si el coordinador ya no está (lo han matado), no tiene sentido seguir calculando
+            if (false === @fwrite(STDOUT, BERTA_MARCA_NIVEL_TERMINADO . " {$fl}" . PHP_EOL) || !@fflush(STDOUT)) {
+                exit(-1);
+            }
+            return;
+        }
+        $this->hechos++;
+        $ahora = microtime(true);
+        if ($this->hechos < $this->total && $ahora - $this->ultimaLinea < BERTA_PROGRESO_SEGUNDOS) {
+            return;
+        }
+        $this->ultimaLinea = $ahora;
+        $transcurrido = $ahora - $this->inicio;
+        $quedan = $this->total - $this->hechos;
+        $resto = ($quedan > 0) ? ", quedan ~" . formatoDuracion($transcurrido / $this->hechos * $quedan) : "";
+        logger(" I> Progreso: {$this->hechos}/{$this->total} niveles (último FL" . str_pad((string) $fl, 3, "0", STR_PAD_LEFT) .
+            "), " . formatoDuracion($transcurrido) . $resto);
+    }
+
+    public function hechos(): int
+    {
+        return $this->hechos;
+    }
+
+    public function resumen(): void
+    {
+        if (null !== $this->trabajador) {
+            return;
+        }
+        $t = microtime(true) - $this->inicio;
+        $media = ($this->hechos > 0) ? ", " . formatoDuracion($t / $this->hechos) . " por nivel de media" : "";
+        logger(" I> Fin: {$this->hechos} de {$this->total} niveles en " . formatoDuracion($t) . $media .
+            " (" . $this->procesos . " proceso" . (1 == $this->procesos ? "" : "s") . ")");
+    }
+}
+
+/**
+ * Coordinador de -j: lanza $n procesos de $script con los niveles intercalados, reenvía su salida y espera.
+ *
+ * @return int 0 si todos los procesos terminan bien; -1 si alguno falla (se paran los demás)
+ */
+function ejecutarEnParalelo(array $config, string $script, int $n): int
+{
+    $fl = $config['fl'];
+    $total = numeroNiveles($fl);
+    logger(" I> Calculando {$total} niveles en {$n} procesos (-j {$n})");
+    $progreso = new ProgresoNiveles($total, $n);
+
+    $procesos = array();
+    $duenoPipe = array(); // id del recurso del pipe => [proceso, descriptor]
+    for ($k = 1; $k <= $n; $k++) {
+        $min = $fl['min'] + ($k - 1) * $fl['step'];
+        $cmd = array_merge(array(PHP_BINARY, $script), argumentosTrabajador($config, $min, $fl['max'], $n * $fl['step'], $k, $n));
+        $proc = proc_open($cmd, array(1 => array('pipe', 'w'), 2 => array('pipe', 'w')), $pipes);
+        if (!is_resource($proc)) {
+            logger(" E> No se pudo lanzar el proceso {$k}/{$n}");
+            foreach ($procesos as $p) proc_terminate($p['proc']);
+            return -1;
+        }
+        $niveles = array();
+        for ($f = $min; $f <= $fl['max']; $f += $n * $fl['step']) $niveles[] = $f;
+        foreach (array(1, 2) as $d) {
+            stream_set_blocking($pipes[$d], false);
+            $duenoPipe[(int) $pipes[$d]] = array($k, $d);
+        }
+        $procesos[$k] = array('proc' => $proc, 'pipes' => array(1 => $pipes[1], 2 => $pipes[2]),
+            'buffer' => array(1 => '', 2 => ''), 'niveles' => $niveles, 'terminados' => array(), 'codigo' => null);
+        logger(" V> Proceso {$k}/{$n}: " . count($niveles) . " niveles (" . implode(' ', array_slice($cmd, 2)) . ")");
+    }
+
+    // si matan al coordinador (kill, cierre de la sesión), para también a los procesos: sin esto seguirían
+    // calculando hasta su siguiente escritura en el pipe cerrado. Ctrl-C ya llega a todo el grupo de procesos.
+    if (function_exists('pcntl_async_signals') && function_exists('pcntl_signal')) {
+        pcntl_async_signals(true);
+        $parar = function (int $senal) use (&$procesos): void {
+            foreach ($procesos as $p) {
+                if (null === $p['codigo']) proc_terminate($p['proc']);
+            }
+            logger(" E> Interrumpido (señal {$senal}), procesos parados");
+            exit(-1);
+        };
+        foreach (array(SIGTERM, SIGINT, SIGHUP) as $senal) pcntl_signal($senal, $parar);
+    }
+
+    $tratarLinea = function (int $k, int $d, string $linea) use (&$procesos, $progreso, $n): void {
+        if (1 == $d && preg_match('/^' . BERTA_MARCA_NIVEL_TERMINADO . ' (\d+)$/', $linea, $m)) {
+            $procesos[$k]['terminados'][] = (int) $m[1];
+            $progreso->terminado((int) $m[1]);
+        } elseif (1 == $d) {
+            fwrite(STDOUT, $linea . PHP_EOL);
+        } else {
+            fwrite(STDERR, etiquetarLinea($linea, "{$k}/{$n}") . PHP_EOL);
+        }
+    };
+
+    $fallo = false;
+    while (true) {
+        $abiertos = array();
+        foreach ($procesos as $p) foreach ($p['pipes'] as $pipe) $abiertos[] = $pipe;
+        if (0 == count($abiertos)) {
+            break;
+        }
+        $escritura = $excepcion = null;
+        if (false === @stream_select($abiertos, $escritura, $excepcion, 1)) {
+            continue; // interrumpido por una señal
+        }
+        foreach ($abiertos as $pipe) {
+            [$k, $d] = $duenoPipe[(int) $pipe];
+            $datos = fread($pipe, 65536);
+            if (false !== $datos && '' !== $datos) {
+                $procesos[$k]['buffer'][$d] .= $datos;
+                while (false !== ($pos = strpos($procesos[$k]['buffer'][$d], "\n"))) {
+                    $linea = rtrim(substr($procesos[$k]['buffer'][$d], 0, $pos), "\r");
+                    $procesos[$k]['buffer'][$d] = substr($procesos[$k]['buffer'][$d], $pos + 1);
+                    $tratarLinea($k, $d, $linea);
+                }
+            } elseif (feof($pipe)) {
+                if ('' !== $procesos[$k]['buffer'][$d]) {
+                    $tratarLinea($k, $d, $procesos[$k]['buffer'][$d]);
+                    $procesos[$k]['buffer'][$d] = '';
+                }
+                fclose($pipe);
+                unset($procesos[$k]['pipes'][$d]);
+                if (0 == count($procesos[$k]['pipes'])) {
+                    $procesos[$k]['codigo'] = proc_close($procesos[$k]['proc']);
+                    if (0 !== $procesos[$k]['codigo'] && !$fallo) {
+                        $fallo = true;
+                        logger(" E> El proceso {$k}/{$n} ha terminado con error (código {$procesos[$k]['codigo']}), se paran los demás");
+                        foreach ($procesos as $j => $p) {
+                            if (null === $p['codigo'] && $j != $k) proc_terminate($p['proc']);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if ($fallo) {
+        $faltan = array();
+        foreach ($procesos as $p) {
+            $faltan = array_merge($faltan, array_diff($p['niveles'], $p['terminados']));
+        }
+        sort($faltan);
+        logger(" E> Niveles sin terminar (" . count($faltan) . "): " . implode(' ', $faltan));
+        return -1;
+    }
+    $progreso->resumen();
+    return 0;
+}

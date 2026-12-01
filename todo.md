@@ -27,8 +27,8 @@ El usuario pide propuestas de mejora, sobre todo opciones adicionales para la sa
 
 ## Mejoras generales del programa
 10. **Niveles de log** (`-v` y `-q`): filtrar `D>`/`V>` por defecto. Pospuesto antes; necesario si se añade más depuración.
-11. **Niveles en paralelo** (`-j N`): los niveles de un barrido son independientes, así que procesarlos en varios procesos haría el barrido FL1–400 casi N veces más rápido.
-12. **Tiempo restante entre niveles** y un **resumen final** de la ejecución: niveles con y sin cobertura, tiempo total y ficheros escritos.
+11. **Niveles en paralelo** (`-j N`) — *hecho (2026-12-01): `-j N|auto` en `inc.paralelo.php`, niveles intercalados entre N procesos; salida idéntica a `-j 1` (checker S4). Con 10 radares, 8 niveles: 124 s → 64 s con `-j 2` y 48 s con `-j 4` en el Xeon E-2224 de 4 núcleos (con los 4 cargados cada nivel tarda ~45 % más: turbo y L3 compartida). Queda pendiente paralelizar un solo nivel (repartir las zonas de cada paso del refinamiento); antes hay que medir cuánto pesan las uniones.* Propuesta original:: los niveles de un barrido son independientes, así que procesarlos en varios procesos haría el barrido FL1–400 casi N veces más rápido.
+12. **Tiempo restante entre niveles** y un **resumen final** — *hecho en parte (2026-12-01): progreso con tiempo restante (como mucho una línea cada 5 s) y resumen con niveles y tiempo total, con y sin `-j`; faltan los niveles con y sin cobertura y los ficheros escritos.* Propuesta original: de la ejecución: niveles con y sin cobertura, tiempo total y ficheros escritos.
 13. **Directorio de salida** (`-o DIR`) y **fichero de configuración** opcional, con conjuntos de radares con nombre, colores y valores por defecto.
 14. **Limpieza de opciones:**
     - la ayuda incluye `-u` y `-k`;

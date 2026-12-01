@@ -75,6 +75,27 @@ function logger(string $str, bool $insert_EOL = true) {
 }
 
 /**
+ * Escribe un fichero de forma atómica: primero en un temporal del mismo directorio y luego rename(), que
+ * sustituye el fichero de una vez. Quien lo lea (otro proceso de -j, otra ejecución) ve el contenido anterior
+ * o el nuevo completo, nunca uno a medias, y una ejecución interrumpida no deja cachés truncadas.
+ *
+ * @return bool false si no se pudo escribir
+ */
+function escribirAtomico(string $ruta, string $datos): bool
+{
+    $temporal = $ruta . ".tmp" . getmypid();
+    if (false === @file_put_contents($temporal, $datos)) {
+        @unlink($temporal);
+        return false;
+    }
+    if (!@rename($temporal, $ruta)) {
+        @unlink($temporal);
+        return false;
+    }
+    return true;
+}
+
+/**
  * @author Ovunc Tukenmez <ovunct@live.com>
  * version 1.0.1 - 10/26/2017
  *

@@ -331,6 +331,8 @@ function multi_refinamiento(array $mr_polygons, string $flWithPad): array
 
 	$resultado = array('celdas' => $celdas, 'union' => $union);
 	crearCarpetaResultados($ruta);
-	file_put_contents($fichero, serialize($resultado));
+	if (!escribirAtomico($fichero, serialize($resultado))) {
+		logger(" N> No se pudo guardar la caché multiradar >{$fichero}<");
+	}
 	return $resultado;
 }

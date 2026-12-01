@@ -74,6 +74,7 @@ $ITEMS = [
     ['P1', 'Precision', 'Approximate vertex formula (up to 80 m at 250 NM) + 20 m offset', 'Change 6E', 'check_P1', false],
     ['P2', 'Precision', 'Earth model: 6371 km sphere instead of PREDICT\'s k·R_dir per azimuth and WGS84 positions', 'docs/predict-screening-geometry.md', 'check_P2', false],
     ['S2', 'Speed', 'Full FL1-400 single-radar sweep (profile once per radar, segment rejection)', 'Change 6B-C', 'check_S2', true],
+    ['S4', 'Speed', 'Flight levels computed in parallel (-j N): same files as -j 1, faster, a failing level stops the run', 'inc.paralelo.php', 'check_S4', true],
     ['R1', 'Regression', 'Coverage matches the PREDICT reference GeoTIFFs (tests/predict/cases.json)', 'tests/predict_geotiff_compare.php', 'check_R1', false],
     ['Q1', 'Open question', 'What are the PREDICT screening points? (decides E4) — answered', 'manual', 'check_Q', false],
     ['Q2', 'Open question', 'Which Earth radius and distances does PREDICT use? (decides P2) — answered', 'manual', 'check_Q', false],
@@ -886,6 +887,41 @@ function check_S2(): array {
     rmtree("$ws/RESULTADOS");
     return $r[3] < 12 ? res('FIXED', sprintf('paracuellos1 FL1-400 in %.1f s including KML (before: about 22 s)', $r[3]))
         : res('OPEN', sprintf('paracuellos1 FL1-400 took %.1f s including KML (target < 12 s)', $r[3]));
+}
+
+function check_S4(): array {
+    // Mismo barrido mono+multi con -j 1 y con -j N (N = min(4, núcleos)), cada uno con caché vacía: los ficheros de
+    // RESULTADOS y las cachés monoradar deben ser idénticos byte a byte. Con 2 núcleos o más, -j N debe tardar
+    // menos del 75 % de -j 1. Después, un nivel cuya carpeta de salida no se puede crear debe parar la ejecución.
+    $nucleos = max(1, (int) trim((string) @shell_exec('nproc 2>/dev/null')));
+    $j = min(4, $nucleos);
+    $args = ['-1', '-2', '-r', 'barajas paracuellos1 valladolid alcolea', '-s', '60,90,2', '-z'];
+    $ws1 = workspace('S4-j1'); $r1 = berta($ws1, array_merge($args, ['-j', '1']));
+    $wsN = workspace('S4-jN'); $rN = berta($wsN, array_merge($args, ['-j', (string) $j]));
+    if (crashed($r1) || crashed($rN) || $r1[0] !== 0 || $rN[0] !== 0) return res('ERROR', "run failed (-j 1: code {$r1[0]}, -j $j: code {$rN[0]})");
+    $lista = function (string $ws): array {
+        $out = [];
+        foreach (['RESULTADOS', 'cache'] as $d) foreach (files_under("$ws/$d", '/./') as $f) {
+            if (str_contains($f, "/cache/multi/")) continue; // serialize() de objetos: se compara su efecto en los KML
+            $out[substr($f, strlen($ws) + 1)] = sha1_file($f);
+        }
+        ksort($out); return $out;
+    };
+    $a = $lista($ws1); $b = $lista($wsN);
+    $kml = count(array_filter(array_keys($a), fn($f) => str_ends_with($f, '.kml')));
+    if ($a !== $b) {
+        $dif = array_merge(array_keys(array_diff_assoc($a, $b)), array_keys(array_diff_key($b, $a)));
+        return res('OPEN', "-j $j output differs from -j 1 in " . count($dif) . " files, e.g. " . implode(', ', array_slice($dif, 0, 3)));
+    }
+    $tmp = array_filter(array_keys($b), fn($f) => str_contains($f, '.tmp'));
+    if ($tmp) return res('OPEN', 'temporary files left behind: ' . implode(', ', array_slice($tmp, 0, 3)));
+    $wsF = workspace('S4-fail'); mkdir("$wsF/RESULTADOS/MONO", 0775, true); touch("$wsF/RESULTADOS/MONO/064");
+    $rF = berta($wsF, array_merge($args, ['-j', (string) max(2, $j)]));
+    if ($rF[0] === 0 || !str_contains($rF[2], 'Niveles sin terminar')) return res('OPEN', "a failing level did not stop the -j run (code {$rF[0]})");
+    foreach ([$ws1, $wsN, $wsF] as $ws) rmtree("$ws/RESULTADOS");
+    $detalle = sprintf('%d files identical (%d KML), %.1f s with -j 1, %.1f s with -j %d; a failing level stops the run (code %d)', count($a), $kml, $r1[3], $rN[3], $j, $rF[0]);
+    if ($j < 2) return res('FIXED', $detalle . '; speed not tested (1 core)');
+    return $rN[3] < 0.75 * $r1[3] ? res('FIXED', $detalle) : res('OPEN', $detalle . sprintf('; -j %d should take under 75 %% of -j 1', $j));
 }
 
 function check_R1(): array {

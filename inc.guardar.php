@@ -531,14 +531,14 @@ function KML_write(string $filename, string $FL, string $content, bool $disableK
     if (true === $disableKmz || !class_exists('ZipArchive')) {
         // generar kml y volver
         logger(" V> Guardando fichero {$filename}{$FL}.kml");
-        if (false === ($ret = @file_put_contents("{$filename}{$FL}.kml", $content))) {
+        if (!escribirAtomico("{$filename}{$FL}.kml", $content)) {
             logger(" E> Problema al guardar {$filename}{$FL}.kml");
             exit(-1);
             //return false;
         }
         foreach ($adjuntos as $nombre => $datos) {
             $ruta = dirname("{$filename}{$FL}") . DIRECTORY_SEPARATOR . $nombre;
-            if (false === @file_put_contents($ruta, $datos)) {
+            if (!escribirAtomico($ruta, $datos)) { // con -j todos los niveles escriben la misma leyenda.png
                 logger(" E> Problema al guardar {$ruta}");
                 exit(-1);
             }
@@ -620,7 +620,7 @@ function directorioMultiradar(array $sensores, string $base): string
         $fichero = $ruta . 'sensores.txt';
     }
     crearCarpetaResultados($ruta);
-    if (!is_file($fichero) && false === @file_put_contents($fichero, $lista)) {
+    if (!is_file($fichero) && !escribirAtomico($fichero, $lista)) {
         logger(" E> No se puede escribir {$fichero}");
         exit(-1);
     }
@@ -641,7 +641,9 @@ function crearCarpetaResultados(string $ruta)
         logger(" D> Creando carpeta >{$ruta}<");
         //clearstatcache();
         //$ruta = $ruta ."/". $radar['site'] . "/"; // /home/eval/berta/RESULTADOS/LE_VALLADOLID 
-        if (mkdir($ruta, BERTA_PERMISOS, true)) {
+        // con -j varios procesos crean a la vez las mismas carpetas (por radar, de caché): si otro la ha
+        // creado entre is_dir() y mkdir(), mkdir() falla pero la carpeta existe y no es un error
+        if (@mkdir($ruta, BERTA_PERMISOS, true) || is_dir($ruta)) {
             logger(" D> Carpeta >{$ruta}< creada correctamente");
             return true;
         } else {

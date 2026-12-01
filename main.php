@@ -28,6 +28,7 @@ require_once('inc.calculos.php');
 require_once('inc.guardar.php');
 require_once('inc.leyenda.php');
 require_once('inc.multiCalculos.php');
+require_once('inc.paralelo.php');
 require_once('vendor/autoload.php');
 
 use Ifsnop\MartinezRueda as MR;
@@ -58,6 +59,8 @@ $config = array(
     ),
     'mode' => array('monoradar' => true, 'multiradar' => false, 'multiradar_unica' => false, 'list' => false), // monoradar, multiradar
     'disable-kmz' => false,
+    'jobs' => 1, // procesos en paralelo (-j); 'auto' = según núcleos y memoria
+    'trabajador' => null, // "k/N" cuando este proceso es uno de los de -j (opción interna --trabajador)
 );
 
 programaPrincipal($config);
@@ -80,6 +83,7 @@ function printHelp()
     print "-s single|min,max,step   | --steps min,max,step (in FL) default (1,400,1) or calculate only single FL" . PHP_EOL;
     print "-c                       | --cone (activa cálculo del cono de silencio)" . PHP_EOL;
     print "-z                       | --disable-kmz (desactiva kmz y genera kml)" . PHP_EOL;
+    print "-j N|auto                | --jobs N|auto (calcula N niveles de vuelo a la vez, en N procesos; auto según núcleos y memoria; por defecto 1)" . PHP_EOL;
     print "-h                       | --help" . PHP_EOL;
     return;
 }
@@ -100,7 +104,8 @@ function programaPrincipal(array $config)
     $shortopts .= "c"; // cálculo del cono
     $shortopts .= "z"; // desactiva kmz y genera kml
     $shortopts .= "k:"; // lee directamente un fichero de screening sin usar radar database
-    $longopts = array("radar-list:", "max-range:", "monoradar", "multiradar", "unica", "force", "list", "radar-data:", "help", "steps:", "cone", "disable-kmz", "screening-file:");
+    $shortopts .= "j:"; // procesos en paralelo
+    $longopts = array("radar-list:", "max-range:", "monoradar", "multiradar", "unica", "force", "list", "radar-data:", "help", "steps:", "cone", "disable-kmz", "screening-file:", "jobs:", "trabajador:");
     $options = getopt($shortopts, $longopts);
     if (0 == count($options)) {
         printHelp();
@@ -209,6 +214,24 @@ function programaPrincipal(array $config)
                 $config['disable-kmz'] = true;
                 logger(" I> Generación KMZ desactivada");
                 break;
+            case 'j':
+            case 'jobs':
+                if ('auto' === $value) {
+                    $config['jobs'] = 'auto';
+                } elseif (is_string($value) && ctype_digit($value) && (int) $value >= 1) {
+                    $config['jobs'] = (int) $value;
+                } else {
+                    logger(" E> -j necesita un número de procesos (1 o más) o auto");
+                    exit(-1);
+                }
+                break;
+            case 'trabajador': // interna: este proceso es el k de N lanzados por -j
+                if (!is_string($value) || !preg_match('#^\d+/\d+$#', $value)) {
+                    logger(" E> --trabajador necesita k/N");
+                    exit(-1);
+                }
+                $config['trabajador'] = $value;
+                break;
             default:
                 logger(" E> Parámetro no esperado: $key");
                 exit(-1);
@@ -265,7 +288,22 @@ function programaPrincipal(array $config)
         (isset($config['mode']['multiradar_unica']) && $config['mode']['multiradar_unica'] === true)) {
         $directorioMulti = directorioMultiradar($config['sensores'], $config['path']['resultados_multi']);
     }
+
+    // -j: el coordinador reparte los niveles entre varios procesos de este mismo programa y espera
+    $niveles = numeroNiveles($config['fl']);
+    $procesos = ('auto' === $config['jobs']) ? trabajadoresAuto(count($config['sensores']), $niveles) : min($config['jobs'], max(1, $niveles));
+    if (null === $config['trabajador'] && $procesos > 1) {
+        // la ruta con la que se lanzó main.php (__FILE__ resuelve los enlaces simbólicos); los procesos heredan el directorio actual
+        exit(0 === ejecutarEnParalelo($config, $_SERVER['SCRIPT_FILENAME'] ?? __FILE__, $procesos) ? 0 : -1);
+    }
+
+    $progreso = new ProgresoNiveles($niveles, 1, $config['trabajador']);
+    $nivelAnterior = null; // el nivel anterior se da por terminado al empezar el siguiente: el cuerpo tiene varios continue
     for ($fl = $config['fl']['min']; $fl <= $config['fl']['max']; $fl += $config['fl']['step']) {
+        if (null !== $nivelAnterior) {
+            $progreso->terminado($nivelAnterior);
+        }
+        $nivelAnterior = $fl;
         $nivelVuelo = str_pad((string)$fl, 3, "0", STR_PAD_LEFT);
         logger(" V> Generando nivel de vuelo {$fl}00ft");
         foreach ($config['sensores'] as $sensor) {
@@ -321,7 +359,9 @@ function programaPrincipal(array $config)
                 if (-1 == $config['max-range']) {
                     logger(" V> Guardando caché para el sensor >{$sensor}< en >{$cache_file}<");
                     crearCarpetaResultados($config['path']['cache'] . $sensor);
-                    file_put_contents($cache_file, json_encode(array('firma' => $firma, 'poligonos' => $coberturas[$sensor]['polygons'])));
+                    if (!escribirAtomico($cache_file, (string) json_encode(array('firma' => $firma, 'poligonos' => $coberturas[$sensor]['polygons'])))) {
+                        logger(" N> No se pudo guardar la caché >{$cache_file}<, se recalculará la próxima vez");
+                    }
                 }
                 // contornos es false cuando no existe contorno. Eso sucede cuando hemos pedido un
                 // nivel de vuelo que está muy bajo.
@@ -411,6 +451,10 @@ function programaPrincipal(array $config)
             KML_write($directorioMulti, $nivelVuelo, $kml_global, $config['disable-kmz'], $adjuntos);
         }
     }
+    if (null !== $nivelAnterior) {
+        $progreso->terminado($nivelAnterior);
+    }
+    $progreso->resumen();
     exit(0);
 }
 
