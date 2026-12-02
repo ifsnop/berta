@@ -3,8 +3,9 @@ declare(strict_types=1);
 
 /**
  * Leyenda de colores de la salida multiradar: qué color corresponde a cada grado de cobertura (mono, doble,
- * triple, cuádruple). Es un PNG que va dentro del KMZ (o al lado del KML) y un ScreenOverlay que lo deja fijo
- * en una esquina de la pantalla de Google Earth.
+ * triple, cuádruple). Es un PNG que va dentro del KMZ y un ScreenOverlay que lo deja fijo en una esquina de la
+ * pantalla de Google Earth. Sólo se genera con KMZ: con -z (o sin ZipArchive) la imagen tendría que ir al lado
+ * del KML, puede no viajar con él y el KML apuntaría a un fichero que no existe.
  *
  * La imagen se dibuja aquí, píxel a píxel, con una fuente de mapa de bits propia y el codificador PNG mínimo
  * de abajo (zlib y crc32), para no depender de GD. Los colores salen de KML_get_rgb_from_coverageLevel(),

@@ -283,6 +283,11 @@ function programaPrincipal(array $config)
         logger(" I> La clase ZipArchive no está instalda, generación de KMZ desactivada");
         $config['disable-kmz'] = true;
     }
+    // la leyenda de colores es una imagen que el KML cita: sólo se genera dentro del KMZ, porque junto a un KML
+    // suelto puede no viajar con él y el KML apuntaría a un fichero que no existe
+    if ($config['disable-kmz'] && $config['mode']['multiradar'] && !$config['mode']['multiradar_unica']) {
+        logger(" I> Sin KMZ (-z o sin ZipArchive) no se genera la leyenda de colores");
+    }
     $timer = microtime(true);
     logger(" D> Leyendo información de radares de >" . $config['radar-data'] . "<");
     $infoCoral = getRadars($config['radar-data'], $parse_all = true);
@@ -470,10 +475,10 @@ function programaPrincipal(array $config)
 
             }
             $kml_mono = KML_create_folder('monoradar', $kml_mono);
-            // leyenda de colores por grado de cobertura; con -u sólo hay la unión y no hace falta
+            // leyenda de colores por grado de cobertura, sólo dentro del KMZ; con -u sólo hay la unión y no hace falta
             $kml_leyenda = "";
             $adjuntos = array();
-            if (empty($config['mode']['multiradar_unica'])) {
+            if (!$config['disable-kmz'] && empty($config['mode']['multiradar_unica'])) {
                 $kml_leyenda = KML_leyenda_overlay();
                 $adjuntos[BERTA_LEYENDA_FICHERO] = KML_leyenda_png();
             }
