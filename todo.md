@@ -18,6 +18,7 @@ Propuestas de mejora, sobre todo opciones adicionales para la salida multiradar.
 - **12 (en parte). Progreso y resumen final** (`0783c03`): tiempo restante (como mucho una línea cada 5 s) y resumen con niveles y tiempo total, con y sin `-j`.
 - **13 (en parte). Directorio de salida** (`2df505d`): `-O DIR` / `--output-dir DIR`, con `MONO/` y `MULTI/` dentro. La caché sigue en `./cache` (checker O8).
 - **14 (en parte). Limpieza de opciones:** `-p`/`--parcial` ya no existen, y `-u` está en la ayuda (los restos de `rascal` se quitaron en `ce23130`).
+- **6. Altitud mínima de cobertura** (sin commit todavía): `--altitud-minima[=K]` con un barrido `-s`. Genera un mapa por radar (`MONO/<radar>/<radar>-altitud-minima-FL010-400.km?`) y, con `-2`, uno por conjunto con al menos K radares (`MULTI/<conjunto>/altitud-minima-k1-FL010-400.km?`), en `inc.altitudMinima.php`. Hay una banda por nivel del barrido (banda = cobertura del nivel − acumulado de los niveles inferiores), con colores en rampa de verde a rojo y leyenda en el KMZ. Funciona con `-j`: cada proceso guarda las coberturas de sus niveles y la acumulación se hace al final. Checker O9: 4.000 puntos aleatorios en la banda de su nivel mínimo según los KML monoradar. La pasada final tarda ~25 s para 40 niveles con 10 radares.
 - **Fuera de la lista. Nombre de los documentos KML** (`e8e490b`): antes todos se llamaban `BERTA-<FL>` y ahora llevan radares, nivel y opciones.
 
 ## Pendiente
@@ -32,7 +33,9 @@ Propuestas de mejora, sobre todo opciones adicionales para la salida multiradar.
    - las capas principales visibles al abrir (`--visible=union`).
 
 ### Fase 2 — Salidas nuevas que piden más trabajo
-6. **Altitud mínima de cobertura** (`--altitud-minima[=k]`, con un barrido `-s min,max,paso`): un solo KML con bandas coloreadas por el nivel más bajo en el que cada punto tiene cobertura de grado ≥ k (por defecto 1). Es el mapa de cobertura que se usa en operación (el «EMS map» de PREDICT), y reutiliza las uniones por nivel del barrido.
+6. **Altitud mínima, lo que falta:**
+   - rampa de color no lineal o con límites elegidos (por ejemplo más resolución por debajo de FL200, donde se cubre la mayor parte de la superficie);
+   - un mapa de altitud máxima (dónde se pierde la cobertura al subir, por el cono de silencio).
 7. **Vista 3D** (`--3d`): altitud absoluta en lugar de `clampToGround`, para ver los niveles apilados. Opcionalmente un único fichero con todos los niveles del barrido en carpetas (`--un-fichero`).
 8. **GeoJSON** (`--formato=geojson`), además de KML/KMZ: las mismas capas, con propiedades (radares, grado, nivel, área), para KITE o QGIS.
 9. **Comparación de conjuntos** (`--comparar "A" "B"`): ganancia y pérdida por grado entre dos conjuntos de radares, por ejemplo qué aporta añadir un radar o qué se pierde al retirarlo.

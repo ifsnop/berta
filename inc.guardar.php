@@ -219,13 +219,19 @@ function KML_tabla_resumen_areas(array $areasPorGrado, float $areaUnion, int $fl
  * Solo genera el KML necesario para un polígono
  * @param string $altMode "clampToGround|clampToSeaFloor|RelativeToGround|absolute" (ENTRADA)
  * @param string $descripcion HTML del globo del polígono (ver KML_descripcion), vacío para no poner descripción
+ * @param string $estilo id de un estilo propio (sin '#'); vacío para el del grado de cobertura
+ * @param bool $visible si el polígono se ve al abrir el fichero
+ * @param ?string $nombre nombre del Placemark; null para "<radares>-<FL>"
  */
-function KML_normalized2KML(array $multi_polygons, int $coverageLevel, array $sensors, int $fl, string $altMode = "clampToGround", string $descripcion = "")
+function KML_normalized2KML(array $multi_polygons, int $coverageLevel, array $sensors, int $fl, string $altMode = "clampToGround",
+    string $descripcion = "", string $estilo = "", bool $visible = false, ?string $nombre = null)
 {
     KML_check_coverage_levels($coverageLevel);
     $flm = round($fl * 100.0 * BERTA_FEET_TO_METERS, 2);
     $flWithPad = str_pad((string) $fl, 3, "0", STR_PAD_LEFT);
-    $radarWithFl = implode(',', $sensors) . "-" . $flWithPad;
+    $radarWithFl = $nombre ?? (implode(',', $sensors) . "-" . $flWithPad);
+    $estilo = ("" === $estilo) ? "transparentPoly-{$coverageLevel}" : $estilo;
+    $visibilidad = $visible ? 1 : 0;
     $kml = "";
 
     // Snippet vacío: sin él, Google Earth copia las primeras líneas de la descripción bajo el nombre en la lista
@@ -235,9 +241,9 @@ function KML_normalized2KML(array $multi_polygons, int $coverageLevel, array $se
 
     $kmlPlacemark =    "  <Placemark>" .
         PHP_EOL . "    <name>{$radarWithFl}</name>" .
-        PHP_EOL . "    <visibility>0</visibility>" .
+        PHP_EOL . "    <visibility>{$visibilidad}</visibility>" .
         $kmlDescripcion .
-        PHP_EOL . "    <styleUrl>#transparentPoly-{$coverageLevel}</styleUrl>" .
+        PHP_EOL . "    <styleUrl>#{$estilo}</styleUrl>" .
         PHP_EOL . "    <MultiGeometry>";
 
     $kmlPolygonHeader =   PHP_EOL . "      <Polygon>" .

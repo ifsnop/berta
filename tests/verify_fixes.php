@@ -66,6 +66,7 @@ $ITEMS = [
     ['O6', 'Output/options', 'Radar data: .rdb pointing to a missing .scr (sesolles)', 'data, not code', 'check_O6', false],
     ['O7', 'Output/options', 'A level without coverage must not produce a KML (above or below the radar, or from an old cache)', 'Change 5c', 'check_O7', false],
     ['O8', 'Output/options', 'Output directory fixed to ./RESULTADOS (-O DIR to choose it, also with -j)', 'rutasSalida()', 'check_O8', false],
+    ['O9', 'Output/options', 'Minimum coverage altitude map (--altitud-minima): each point in the band of its lowest covered level, same with -j', 'inc.altitudMinima.php', 'check_O9', false],
     ['E3', 'Maths', 'Fragile polygon union (20 m overlap, rounding): wrong points below the radar (= S1)', 'Change 6D', 'check_E3', false],
     ['E4', 'Maths', 'Terrain-shadow floor (staircase): not applicable, the PREDICT screening already includes the shadow', 'Q1: staircase flag removed', 'check_E4', false],
     ['E5', 'Maths', 'Feet constant 1/3.2808 instead of 0.3048', 'Change 1', 'check_E5', false],
@@ -773,6 +774,45 @@ function check_O8(): array {
     rmtree("$ws/salida"); rmtree("$ws/absoluta");
     return $bad ? res('OPEN', implode('; ', $bad))
         : res('FIXED', count($ref) . ' files written under -O (relative, and absolute with -j 2) identical to ./RESULTADOS, which is not created; -O to a file is rejected');
+}
+
+function check_O9(): array {
+    // Barrido de 3 radares con --altitud-minima, con -j 1 y -j 2: mismos ficheros. En puntos aleatorios, el nivel
+    // mínimo de referencia sale sólo de los KML monoradar de cada nivel (el primero en el que algún radar cubre el
+    // punto) y debe ser la banda del mapa del conjunto que contiene el punto; ningún punto en dos bandas.
+    $sens = ['barajas', 'paracuellos1', 'valladolid'];
+    $args = ['-2', '-r', implode(' ', $sens), '-s', '10,400,30', '-z', '--altitud-minima'];
+    $ws = workspace('O9');
+    $r1 = berta($ws, array_merge($args, ['-j', '1']));
+    $sha = fn(string $d): array => array_map('sha1_file', array_combine(array_map(fn($f) => substr($f, strlen($d)), $l = files_under($d, '/./')), $l));
+    $a = $sha("$ws/RESULTADOS"); rename("$ws/RESULTADOS", "$ws/R1");
+    $r2 = berta($ws, array_merge($args, ['-j', '2']));
+    $b = $sha("$ws/RESULTADOS");
+    if (crashed($r1) || crashed($r2) || $r1[0] !== 0 || $r2[0] !== 0) return res('ERROR', "run failed (codes {$r1[0]}, {$r2[0]})");
+    ksort($a); ksort($b);
+    $mapa = array_values(array_filter(array_keys($a), fn($f) => str_contains($f, '/MULTI/') && str_contains($f, 'altitud-minima-k1-FL010-400.kml')));
+    if (!$mapa) return res('OPEN', 'no multi-radar minimum altitude map written');
+    if ($a !== $b) return res('OPEN', '-j 2 output differs from -j 1');
+    if (array_filter(array_keys($a), fn($f) => str_contains($f, '.altitud-minima'))) return res('OPEN', 'work directory left behind');
+    $txt = file_get_contents("$ws/R1" . $mapa[0]);
+    preg_match_all('#<Placemark>\s*<name>FL(\d+)</name>.*?</Placemark>#s', $txt, $pm, PREG_SET_ORDER);
+    $bandas = []; foreach ($pm as $m) $bandas[(int) $m[1]] = kml_polygons($m[0]);
+    $niveles = [];
+    for ($f = 10; $f <= 400; $f += 30) foreach ($sens as $s) {
+        $k = @file_get_contents(sprintf('%s/R1/MONO/%03d/%s-FL%03d.kml', $ws, $f, $s, $f));
+        if ($k !== false) $niveles[$f][] = kml_polygons($k);
+    }
+    mt_srand(11); $ok = 0; $bad = []; $dos = 0;
+    for ($i = 0; $i < 4000; $i++) {
+        $lat = 38.5 + 5 * mt_rand() / mt_getrandmax(); $lon = -8.0 + 7.5 * mt_rand() / mt_getrandmax();
+        $ref = null; foreach ($niveles as $f => $ps) { foreach ($ps as $p) if (inside_polys($p, $lat, $lon)) { $ref = $f; break 2; } }
+        $en = array_keys(array_filter($bandas, fn($b) => inside_polys($b, $lat, $lon)));
+        if (count($en) > 1) $dos++;
+        if ($ref === ($en[0] ?? null)) $ok++; else $bad[] = sprintf('(%.4f, %.4f) expected %s, map %s', $lat, $lon, $ref ?? 'none', $en[0] ?? 'none');
+    }
+    rmtree("$ws/R1"); rmtree("$ws/RESULTADOS");
+    if ($bad || $dos) return res('OPEN', count($bad) . " of 4000 points in the wrong band, $dos in two bands; e.g. " . implode('; ', array_slice($bad, 0, 2)));
+    return res('FIXED', count($bandas) . " bands; 4000 random points all in the band of their lowest covered level (from the per-level mono KMLs), none in two bands; -j 2 identical to -j 1, no work files left");
 }
 
 function check_E3(): array {

@@ -29,6 +29,7 @@ require_once('inc.guardar.php');
 require_once('inc.leyenda.php');
 require_once('inc.multiCalculos.php');
 require_once('inc.paralelo.php');
+require_once('inc.altitudMinima.php');
 require_once('vendor/autoload.php');
 
 use Ifsnop\MartinezRueda as MR;
@@ -62,6 +63,7 @@ $config = array(
     'disable-kmz' => false,
     'jobs' => 1, // procesos en paralelo (-j); 'auto' = según núcleos y memoria
     'trabajador' => null, // "k/N" cuando este proceso es uno de los de -j (opción interna --trabajador)
+    'altitud-minima' => 0, // K >= 1: mapa de altitud mínima de cobertura con al menos K radares (0 = no se genera)
 );
 
 programaPrincipal($config);
@@ -119,6 +121,7 @@ function printHelp()
     print "-c                       | --cone (activa cálculo del cono de silencio)" . PHP_EOL;
     print "-z                       | --disable-kmz (desactiva kmz y genera kml)" . PHP_EOL;
     print "-O dir                   | --output-dir dir (directorio de salida, con MONO/ y MULTI/ dentro; por defecto ./RESULTADOS)" . PHP_EOL;
+    print "                         | --altitud-minima[=K] (con un barrido -s: mapa con el nivel más bajo con cobertura de cada punto, por radar y, con -2, por conjunto con al menos K radares; K = 1 por defecto)" . PHP_EOL;
     print "-j N|auto                | --jobs N|auto (calcula N niveles de vuelo a la vez, en N procesos; auto según núcleos y memoria; por defecto 1)" . PHP_EOL;
     print "-h                       | --help" . PHP_EOL;
     return;
@@ -142,7 +145,7 @@ function programaPrincipal(array $config)
     $shortopts .= "k:"; // lee directamente un fichero de screening sin usar radar database
     $shortopts .= "j:"; // procesos en paralelo
     $shortopts .= "O:"; // directorio de salida
-    $longopts = array("radar-list:", "max-range:", "monoradar", "multiradar", "unica", "force", "list", "radar-data:", "help", "steps:", "cone", "disable-kmz", "screening-file:", "jobs:", "trabajador:", "output-dir:");
+    $longopts = array("radar-list:", "max-range:", "monoradar", "multiradar", "unica", "force", "list", "radar-data:", "help", "steps:", "cone", "disable-kmz", "screening-file:", "jobs:", "trabajador:", "output-dir:", "altitud-minima::");
     $options = getopt($shortopts, $longopts);
     if (0 == count($options)) {
         printHelp();
@@ -275,6 +278,16 @@ function programaPrincipal(array $config)
                 $config['path'] = rutasSalida($config['path'], $value);
                 logger(" I> Directorio de salida >{$config['path']['resultados']}<");
                 break;
+            case 'altitud-minima':
+                if (false === $value) { // --altitud-minima sin valor
+                    $config['altitud-minima'] = 1;
+                } elseif (is_string($value) && ctype_digit($value) && (int) $value >= 1) {
+                    $config['altitud-minima'] = (int) $value;
+                } else {
+                    logger(" E> --altitud-minima admite un número de radares (1 o más): --altitud-minima=2");
+                    exit(-1);
+                }
+                break;
             case 'trabajador': // interna: este proceso es el k de N lanzados por -j
                 if (!is_string($value) || !preg_match('#^\d+/\d+$#', $value)) {
                     logger(" E> --trabajador necesita k/N");
@@ -333,12 +346,27 @@ function programaPrincipal(array $config)
         $directorioMulti = directorioMultiradar($config['sensores'], $config['path']['resultados_multi']);
     }
 
-    // -j: el coordinador reparte los niveles entre varios procesos de este mismo programa y espera
     $niveles = numeroNiveles($config['fl']);
+    // altitud mínima: necesita un barrido y empieza sin restos de una ejecución anterior. Sólo lo decide el proceso
+    // principal: con -j cada proceso puede tener un único nivel y sólo guarda las coberturas de los suyos.
+    if (null === $config['trabajador'] && $config['altitud-minima'] >= 1) {
+        if ($niveles < 2) {
+            logger(" N> --altitud-minima necesita un barrido de 2 niveles o más (-s min,max,paso), no se genera");
+            $config['altitud-minima'] = 0;
+        } else {
+            altitudMinimaLimpiar(altitudMinimaMapas($config, $directorioMulti));
+        }
+    }
+
+    // -j: el coordinador reparte los niveles entre varios procesos de este mismo programa y espera
     $procesos = ('auto' === $config['jobs']) ? trabajadoresAuto(count($config['sensores']), $niveles) : min($config['jobs'], max(1, $niveles));
     if (null === $config['trabajador'] && $procesos > 1) {
         // la ruta con la que se lanzó main.php (__FILE__ resuelve los enlaces simbólicos); los procesos heredan el directorio actual
-        exit(0 === ejecutarEnParalelo($config, $_SERVER['SCRIPT_FILENAME'] ?? __FILE__, $procesos) ? 0 : -1);
+        $codigo = ejecutarEnParalelo($config, $_SERVER['SCRIPT_FILENAME'] ?? __FILE__, $procesos);
+        if (0 === $codigo) {
+            altitudMinimaGenerar($config, $directorioMulti); // la acumulación por niveles es secuencial: aquí, al final
+        }
+        exit(0 === $codigo ? 0 : -1);
     }
 
     $progreso = new ProgresoNiveles($niveles, 1, $config['trabajador']);
@@ -455,6 +483,10 @@ function programaPrincipal(array $config)
                     crearCarpetaResultados($val);
                     KML_write($val . $sensor . "-FL", $nivelVuelo, $kml, $config['disable-kmz']);
                 }
+                if ($config['altitud-minima'] >= 1) {
+                    altitudMinimaGuardarNivel(altitudMinimaTrabajo($rutas['por_sensor']), altitudMinimaPrefijo(null), $fl,
+                        poligonoDeAnillos($coberturas[$sensor]['polygons']));
+                }
             }
             logger(" D> " . "Info memory_usage(" . convertBytes(memory_get_usage(false)) . ") " .
                 "Memory_peak_usage(" . convertBytes(memory_get_peak_usage(false)) . ")");
@@ -466,11 +498,26 @@ function programaPrincipal(array $config)
             // @param string $altMode si lo queres absolute o relative(ENTRADA)
             // array($config['path']['resultados_multi'] . $nivelVuelo . DIRECTORY_SEPARATOR)
             // $altMode = "clampToGround"
+            $coberturaAlMenos = null;
             $kml_multi = multicobertura(
                 $coberturas,
                 $fl,
-                $config['mode']
+                $config['mode'],
+                $config['altitud-minima'],
+                $coberturaAlMenos
             );
+            if ($config['altitud-minima'] >= 1) {
+                // con menos de 2 radares con cobertura no hay cálculo multi, pero para K = 1 la cobertura del nivel es
+                // la del único radar que llega (si no, el mapa pondría esos puntos en un nivel más alto)
+                if (false === $kml_multi && 1 == $config['altitud-minima']) {
+                    $conCobertura = array_filter($coberturas, fn($c) => false !== $c['polygons']);
+                    if (1 == count($conCobertura)) {
+                        $coberturaAlMenos = poligonoDeAnillos(reset($conCobertura)['polygons']);
+                    }
+                }
+                altitudMinimaGuardarNivel(altitudMinimaTrabajo($directorioMulti), altitudMinimaPrefijo($config['altitud-minima']),
+                    $fl, $coberturaAlMenos);
+            }
             if ( false === $kml_multi) {
                 logger(" N> No se han generado contornos para el nivel de vuelo >{$nivelVuelo}<");
                 continue;
@@ -522,6 +569,9 @@ function programaPrincipal(array $config)
     }
     if (null !== $nivelAnterior) {
         $progreso->terminado($nivelAnterior);
+    }
+    if (null === $config['trabajador']) {
+        altitudMinimaGenerar($config, $directorioMulti);
     }
     $progreso->resumen();
     exit(0);

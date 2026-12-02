@@ -51,9 +51,11 @@ function init_polygons(array $coberturas)
  * @param int $fl nivel de vuelo seleccionado (ENTRADA)
  * @param array $calculoMode array con los modos de cálculo seleccionados (ENTRADA)
  * 'mode' => array('monoradar' => true, 'multiradar' => false, 'multiradar_unica' => false, 'list' => false)
+ * @param int $alMenos si es 1 o más, devuelve en $coberturaAlMenos la zona cubierta por al menos ese número de
+ *        radares (null si no hay ninguna), para el mapa de altitud mínima (SALIDA)
  * @return string kml completo con el resultado de los cálculos
  */
-function multicobertura(array &$coberturas, int $fl, array $calculoMode): false|string
+function multicobertura(array &$coberturas, int $fl, array $calculoMode, int $alMenos = 0, ?MR\Polygon &$coberturaAlMenos = null): false|string
 {
 	$timer = microtime(true);
 
@@ -96,6 +98,21 @@ function multicobertura(array &$coberturas, int $fl, array $calculoMode): false|
 
 	// celdas = zonas cubiertas exactamente por un conjunto de radares, más la unión de todos
 	$refinado = multi_refinamiento($mr_polygons, $flWithPad);
+
+	// zona con al menos $alMenos radares: la unión de las celdas de ese grado o más, que no se solapan
+	if ($alMenos >= 1) {
+		$celdasAlMenos = array();
+		foreach ($refinado['celdas'] as $nombre_grupo_sensores => $poligono) {
+			if (count(explode(',', $nombre_grupo_sensores)) >= $alMenos) $celdasAlMenos[] = $poligono;
+		}
+		if (1 == $alMenos) {
+			$coberturaAlMenos = $refinado['union'];
+		} elseif (0 == count($celdasAlMenos)) {
+			$coberturaAlMenos = null;
+		} else {
+			$coberturaAlMenos = (1 == count($celdasAlMenos)) ? $celdasAlMenos[0] : MR\Algorithm::unionMany($celdasAlMenos);
+		}
+	}
 
 	// agrupar las celdas por número de radares que las cubren (mono, doble, triple...)
 	$celdas_por_nivel = array();
