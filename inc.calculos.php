@@ -3,65 +3,95 @@ declare(strict_types=1);
 
 use Ifsnop\MartinezRueda as MR;
 
-// Más velocidad y menos precisión aumentando INTERSECTION_SUBDIVISION_LIMIT
-// Más precisión y menos velocidad disminuyendo INTERSECTION_SUBDIVISION_LIMIT
-const BERTA_INTERSECTION_TOLERANCE_LIMIT_NM = 20; // Tolerancia para asegurar solape entre azimuths (NM)
-const BERTA_INTERSECTION_TOLERANCE_LIMIT_RAD = BERTA_INTERSECTION_TOLERANCE_LIMIT_NM / BERTA_RADIO_TERRESTRE;
-const BERTA_INTERSECTION_TOLERANCE_LIMIT_M = BERTA_INTERSECTION_TOLERANCE_LIMIT_NM * BERTA_MILLA_NAUTICA_EN_METROS; // Distancia máxima entre subdivisiones entre vértices
-const BERTA_MALLA_TOO_SMALL_CHECK = 22500; // Si la malla es menor que este número de celdas, se considera demasiado pequeña y se vuelve a intentar con más precisión
-const BERTA_INTERSECTION_CACHE_TOLERANCE = 5; // Número de decimales a los que se redondean los ángulos para cachear los cosenos y senos de los azimuths. Más precisión = más memoria y más tiempo de cálculo, menos precisión = menos memoria y menos tiempo de cálculo.
 
 /**
- * Calcula el ángulo de máxima cobertura del radar sobre la superficie terrestre.
+ * Calcula el ángulo de máxima cobertura del radar para un nivel de vuelo, limitado sólo por el alcance.
  *
  * Se modela un triángulo cuyos tres vértices son:
- *   - El centro de la Tierra
- *   - El radar, situado a una distancia del centro igual a la suma del radio
- *     terrestre aumentado + altura del terreno + altura de la torre ($earthToRadar)
- *   - El objetivo, situado a una distancia del centro igual al radio terrestre
- *     aumentado + el flight level en metros ($earthToFl)
+ *   - El centro de la esfera del acimut (radio $Rk = k · R_dir, ver radioDireccionalWGS84())
+ *   - El radar, situado a una distancia del centro igual a $Rk + altura del terreno + altura de la
+ *     torre ($earthToRadar)
+ *   - El objetivo, situado a una distancia del centro igual a $Rk + el flight level en metros ($earthToFl)
  *
- * El tercer lado del triángulo es el alcance máximo del radar convertido a metros.
+ * El tercer lado del triángulo es el alcance máximo (oblicuo) del radar convertido a metros.
  *
  * Aplicando la ley de cosenos:
  *
  *   cos(α) = (earthToRadar² + earthToFl² - range²) / (2 · earthToRadar · earthToFl)
  *
- * Se despeja α, que es el ángulo geocéntrico (en el vértice del centro de la Tierra)
- * entre el radar y el punto más lejano alcanzable en el flight level indicado.
- * Este ángulo representa la separación angular máxima sobre la superficie esférica
- * terrestre que el radar es capaz de cubrir para ese nivel de vuelo.
+ * Se despeja α, que es el ángulo geocéntrico (en el vértice del centro de la esfera)
+ * entre el radar y el punto más lejano del nivel de vuelo que queda dentro del alcance.
+ * El alcance es oblicuo (la distancia que mide el radar), igual que en PREDICT (SRS-ALG-LOS 3.2.2, 3.6.5).
+ * Multiplicado por $Rk da la distancia sobre el suelo (geodésica WGS84) en ese acimut.
+ * El terreno no interviene aquí: lo limita después el screening (calcula_cruces).
  *
- * @param array $radar   Datos del radar, incluyendo geometría de emplazamiento y alcance
- * @param float $flm     Flight level objetivo en metros
- * @return float         Ángulo de máxima cobertura en radianes
+ * Valores que puede devolver (radianes):
+ *   - 0: el alcance no llega al nivel de vuelo. Ocurre cuando el alcance es menor o igual que la
+ *        diferencia de altura entre el radar y el nivel, |earthToFl - earthToRadar| (por ejemplo,
+ *        1 NM de alcance a FL300). El coseno sale >= 1 y se limita a 1 para no devolver NaN.
+ *        Con α = 0 ningún obstáculo queda dentro del alcance y el nivel no tiene cobertura.
+ *        Con igualdad exacta sólo se alcanza el punto en la vertical del radar, que tampoco tiene área.
+ *   - entre 0 y π: caso normal. Con los alcances y niveles habituales α es pequeño: 250 NM con
+ *        k = 4/3 son unos 0,055 rad (3,1º).
+ *   - π: el alcance es mayor o igual que earthToRadar + earthToFl (más de 17.000 km). No es posible
+ *        con radares reales; el coseno sale <= -1 y se limita a -1 por la misma razón.
+ * Nunca devuelve NaN.
+ *
+ * @param array $radar   Datos del radar, incluyendo geometría de emplazamiento y alcance (range, en NM)
+ * @param float $flm     Flight level objetivo en metros (altitud sobre el nivel medio del mar)
+ * @param float $Rk      Radio de la esfera del acimut en metros: k · R_dir(latitud, acimut)
+ * @return float         Ángulo de máxima cobertura en radianes, en [0, π]
  */
-function calculaAnguloMaximaCobertura($radar, $flm){
-
-    $debug = false;
-    // Distancias desde el centro de la Tierra hasta el radar y hasta el objetivo,
-    // modelando la Tierra como una esfera de radio aumentado (corrección por refracción)
-    $earthToRadar = $radar['screening']['towerHeight'] +
-        $radar['screening']['terrainHeight'] +
-        $radar['screening']['radioTerrestreAumentado'];
-    $earthToFl = $radar['screening']['radioTerrestreAumentado'] + $flm;
+function calculaAnguloMaximaCobertura(array $radar, float $flm, float $Rk): float
+{
+    // Distancias desde el centro de la esfera del acimut hasta el radar y hasta el objetivo
+    // (radio aumentado por k: corrección por refracción)
+    $earthToRadar = $radar['screening']['towerHeight'] + $radar['screening']['terrainHeight'] + $Rk;
+    $earthToFl = $Rk + $flm;
     // Ley de cosenos aplicada al triángulo geocéntrico:
     // vértices en el centro de la Tierra, el radar y el objetivo al flight level dado.
     // El ángulo resultante es la separación angular geocéntrica máxima alcanzable.
-    $anguloMaxCob = acos(
-        (pow($earthToRadar,2) + pow($earthToFl,2) - pow($radar['range'] * BERTA_MILLA_NAUTICA_EN_METROS,2))
-        / (2 * $earthToRadar * $earthToFl)
-    );
-    if ( $debug ) {
-        print "radioTerrestreAumentado: " . $radar['screening']['radioTerrestreAumentado'] . PHP_EOL;
-        print "flm: " . $flm . PHP_EOL;
-        print "earthToRadar: " . $earthToRadar . PHP_EOL;
-        print "earthToFl: " . $earthToFl . PHP_EOL;
-        print "radar['range']: " . $radar['range'] . PHP_EOL;
-        print "radar['screening']['range']: " . $radar['screening']['range'] . PHP_EOL;
-        print "anguloMaxCob: " . $anguloMaxCob . PHP_EOL;
+    $cosAngulo = (pow($earthToRadar,2) + pow($earthToFl,2) - pow($radar['range'] * BERTA_MILLA_NAUTICA_EN_METROS,2))
+        / (2 * $earthToRadar * $earthToFl);
+    // > 1: el alcance no llega al nivel de vuelo (ángulo 0, sin cobertura); < -1 no es posible geométricamente
+    $anguloMaxCob = acos(max(-1.0, min(1.0, $cosAngulo)));
+    // Se llama una vez por acimut y nivel: sólo con BERTA_DEBUG_ANGULO_MAXIMO, para no inundar el registro
+    if (BERTA_DEBUG_ANGULO_MAXIMO) {
+        logger(" D> " . __FUNCTION__ . ": Rk = {$Rk}");
+        logger(" D> " . __FUNCTION__ . ": flm = {$flm}");
+        logger(" D> " . __FUNCTION__ . ": earthToRadar = {$earthToRadar}");
+        logger(" D> " . __FUNCTION__ . ": earthToFl = {$earthToFl}");
+        logger(" D> " . __FUNCTION__ . ": radar['range'] = {$radar['range']}");
+        logger(" D> " . __FUNCTION__ . ": radar['screening']['range'] = {$radar['screening']['range']}");
+        logger(" D> " . __FUNCTION__ . ": anguloMaxCob = {$anguloMaxCob}");
     }
     return $anguloMaxCob;
+}
+
+// Elipsoide WGS84: semieje mayor (m) y aplanamiento. PREDICT trabaja sobre él (SRS-ALG-LOS 3.2.1-3.2.2).
+const BERTA_WGS84_A = 6378137.0;
+const BERTA_WGS84_F = 1 / 298.257223563;
+
+/**
+ * Radio de curvatura del elipsoide WGS84 en la dirección $az_rad, en el punto de latitud $lat_rad (radio
+ * direccional de Euler):  1/R = cos²(az)/M + sin²(az)/N, con M el radio meridiano y N el del primer vertical.
+ *
+ * PREDICT calcula cada acimut del screening sobre una esfera de radio k · R_dir(latitud del radar, acimut)
+ * (SRS-ALG-LOS 3.2.2, «conformal sphere»), y los ángulos centrales del .scr están en esa esfera. Para pasar
+ * un ángulo a distancia sobre el suelo hay que usar ese mismo radio: con 6.371 km fijos el error llega al
+ * 0,25 % (unos 1,2 km a 250 NM hacia el este). Ver docs/predict-screening-geometry.md.
+ *
+ * @param float $lat_rad latitud geodésica en radianes
+ * @param float $az_rad acimut desde el norte, en radianes
+ * @return float radio en metros (sin multiplicar por k)
+ */
+function radioDireccionalWGS84(float $lat_rad, float $az_rad): float
+{
+    $e2 = BERTA_WGS84_F * (2 - BERTA_WGS84_F);
+    $w = 1 - $e2 * sin($lat_rad) ** 2;
+    $M = BERTA_WGS84_A * (1 - $e2) / ($w * sqrt($w)); // radio de curvatura del meridiano (norte-sur)
+    $N = BERTA_WGS84_A / sqrt($w);                    // radio de curvatura del primer vertical (este-oeste)
+    return 1.0 / (cos($az_rad) ** 2 / $M + sin($az_rad) ** 2 / $N);
 }
 
 /**
@@ -69,12 +99,10 @@ function calculaAnguloMaximaCobertura($radar, $flm){
  *
  * El cono de silencio es la zona circular sobre la vertical del radar donde
  * no llega el haz de emisión. Se aproxima como un polígono de tantos vértices
- * como azimuths totales tiene configurado el radar.
+ * como azimuths totales tiene configurado el radar, situados sobre el elipsoide WGS84 con destino().
  *
- * @param array $radar    Datos del radar. Se esperan las claves:
- *                         - 'lat_rad'   float  Latitud del radar en radianes.
- *                         - 'lon'       float  Longitud del radar en grados.
- *                         - 'screening' array  Con la clave 'totalAzimuths' (int).
+ * @param array $radar    Datos del radar. Se esperan las claves 'lat_rad', 'lon_rad' y
+ *                        'screening' => ['totalAzimuths' => int].
  * @param float $radioCono Radio del cono en millas náuticas.
  *
  * @return array Polígono envuelto en un array externo: [ [ [lat, lon], ... ] ]
@@ -82,705 +110,444 @@ function calculaAnguloMaximaCobertura($radar, $flm){
 function calculaCoordenadasCono(array $radar, float $radioCono): array
 {
     $polygon = [];
-
-    // Precalculamos el seno y coseno de la colatitud (90° - latitud) del radar,
-    // ya que son constantes para todos los azimuths.
-    $colatitud = M_PI_2 - $radar['lat_rad'];
-    $cosColatitud = cos($colatitud);
-    $sinColatitud = sin($colatitud);
-
-    // Paso angular entre vértices del polígono, en grados.
-    $azimuthStep = 360.0 / $radar['screening']['totalAzimuths'];
-
-    for ($azimuth = 0.0; $azimuth < 360.0; $azimuth += $azimuthStep) {
-        $polygon[] = polarToLatLon($radar['lon'], $radioCono, $azimuth, $cosColatitud, $sinColatitud);
+    $total = $radar['screening']['totalAzimuths'];
+    for ($j = 0; $j < $total; $j++) {
+        $polygon[] = destino($radar['lat_rad'], $radar['lon_rad'], $radioCono * BERTA_MILLA_NAUTICA_EN_METROS,
+            deg2rad($j * 360.0 / $total));
     }
 
     return [$polygon];
 }
 
 /**
- * Convierte una posición en coordenadas polares (distancia + azimuth) relativa
- * a un punto de referencia en la superficie terrestre a latitud/longitud en grados.
- *
- * Usa la fórmula de trigonometría esférica sobre el triángulo formado por
- * el polo norte, el punto de referencia (el radar) y el punto destino.
- *
- * @param float $lonRadar      Longitud del radar en grados.
- * @param float $rho           Distancia al punto destino en millas náuticas.
- * @param float $azimuth       Ángulo desde el norte, en grados (0–360°).
- * @param float $cosColatitud  cos(π/2 − latRadar), precalculado por el llamador.
- * @param float $sinColatitud  sin(π/2 − latRadar), precalculado por el llamador.
- *
- * @return array Par [latitud, longitud] del punto destino, en grados.
- */
-function polarToLatLon(
-    float $lonRadar,
-    float $rho,
-    float $azimuth,
-    float $cosColatitud,
-    float $sinColatitud
-): array {
-    // Ángulo central subtendido por la distancia $rho sobre la esfera terrestre.
-    $anguloCentral = $rho * BERTA_MILLA_NAUTICA_EN_METROS / BERTA_RADIO_TERRESTRE;
-
-    // Colatitud del punto destino mediante la regla del coseno esférico.
-    // cos(c) = cos(a)·cos(b) + sin(a)·sin(b)·cos(C)
-    // donde 'a' es la colatitud del radar, 'b' el ángulo central y 'C' el azimuth.
-    $colatitudDestino = acos(
-        $cosColatitud * cos($anguloCentral) +
-        $sinColatitud * sin($anguloCentral) * cos(deg2rad($azimuth))
-    );
-
-    // Latitud del destino: lat = 90° − colatitud
-    $latDestino = 90.0 - rad2deg($colatitudDestino);
-
-    // Diferencia de longitud mediante la segunda regla del coseno esférico.
-    // cos(b) = cos(a)·cos(c) + sin(a)·sin(c)·cos(B)  →  despejamos cos(B)
-    $numerador   = cos($anguloCentral) - $cosColatitud * cos($colatitudDestino);
-    $denominador = $sinColatitud * sin($colatitudDestino);
-
-    // Si el denominador es cero o el cociente supera 1 (polo), el offset es 0.
-    $offsetLon = ($denominador == 0.0 || $numerador >= $denominador)
-        ? 0.0
-        : rad2deg(acos($numerador / $denominador));
-
-    // El offset de longitud se suma (Este) para azimuths < 180° y se resta (Oeste) para el resto.
-    $lonDestino = ($azimuth < 180.0)
-        ? $lonRadar + $offsetLon
-        : $lonRadar - $offsetLon;
-
-    return [$latDestino, $lonDestino];
-}
-
-/**
  * CASO A
- * Funcion que calcula las distancias a las que hay cobertura y los angulos de apantallamiento cuando el FL esta por encima del radar
- *  
+ * Cobertura cuando el nivel de vuelo está por encima del radar.
+ * Si todos los acimuts tienen un único cruce, se devuelve un polígono en estrella que une el alcance de cada
+ * acimut (interpolación lineal entre acimuts). Si algún acimut tiene varios cruces (el haz vuelve a quedar por
+ * encima del nivel tras una sierra), se construye la cobertura por intervalos, igual que en el CASO B.
+ *
  * @param array $radar (ENTRADA)
  * @param float $flm nivel de vuelo en metros (ENTRADA)
- * @return array distancias a los alcances máximos por cada azimut (SALIDA)
+ * @return array lista de anillos [[lat, lon], ...] (SALIDA)
  */
 function calculosFLencimaRadar2(array $radar, float $flm): array
 {
-    // hay dos calculos de alpha_max, simplemente el angulo que salga al dividir entre radioterrestre aumentado (que serán radianes)
-    // o bien calcular la distancia teniendo en cuenta el nivel de vuelo y que la distancia es oblicua. así que saldrán menos 
-    // radianes que el método anterior.
-    $max_distancia_nm = 0; // distancia al obstáculo más lejano, en millas náuticas
-    $matriz_obstaculos = create_matriz_obstaculos($radar , $flm);
-    $W = $flm +  $radar['screening']['radioTerrestreAumentado'];  // Radio de circunferencia del nivel de vuelo
-    $W += 0.01;                     // Suma 10 cm para evitar errores numéricos
-    logger(" D> Radio Terrestre Aumentado: {$radar['screening']['radioTerrestreAumentado']}m");
-    logger(" D> Radio Circunferencia al Nivel de Vuelo: {$W}m");
-    // Esto es porque a veces el screening da dos valores de
-    // altitud consecutivos iguales. Si además coinciden con el
-    // FL, da lugar a errores al calcular la intersección ya que
-    // línea y circunferencia son tangentes.
-    $intersec = create_matriz_intersecciones($radar, $matriz_obstaculos, $W, $max_distancia_nm);
-    
-    $lat_rad = $radar['lat_rad'];
-    $lon_rad = $radar['lon_rad'];
-    $lat90_rad = M_PI_2 - $lat_rad; // Ángulo complementario en radianes
-    $cos_lat90 = cos($lat90_rad);
-    $sin_lat90 = sin($lat90_rad);
-    $azimuth_step = 360.0 / $radar['screening']['totalAzimuths'];
+    $cruces = calcula_cruces($radar, $flm);
 
-    $polygons = array();
-
-    $count_intersec = count($intersec);
-    for ($azimuth = 0; $azimuth < $count_intersec; $azimuth++) {
-        $azimuth_real = $azimuth * $azimuth_step;
-        $a_rad = deg2rad($azimuth_real); //* $azimuth_step - ($azimuth_step / 2) );  // Primer ángulo [rad]
-        
-        // Cada lista de obstáculos se recorre hacia atrás empezando sin cobertura
-        $p = array(); // Esquina del polígono
-        $r = 0; // Radio de las esquina del polígono
-        $count_intersec_azi = count($intersec[$azimuth]) - 1;
-        // print "azimuth: {$azimuth} azimuth_real: {$azimuth_real} a_rad: {$a_rad} count_intersec_azi: {$count_intersec_azi}" . PHP_EOL;
-        for ($i = $count_intersec_azi; $i >= 0; $i--) {
-            $r = $intersec[$azimuth][$i] * BERTA_MILLA_NAUTICA_EN_METROS; // Último radio [m]
-            [$p] = calcula_vertices_interseccion(
-                $r,
-                $a_rad,
-                null,
-                $cos_lat90,
-                $sin_lat90,
-                $lat_rad,
-                $lon_rad
-            );
-            $polygons[] = $p;
-            // print json_encode($p) . PHP_EOL;
+    foreach ($cruces as $lista) {
+        if (1 != count($lista)) {
+            logger(" D> Acimuts con varios cruces por encima del radar, se usa la construcción por intervalos");
+            return poligonos_desde_intervalos($radar, intervalos_desde_cruces($cruces, true));
         }
     }
-    return [$polygons];
+
+    $azimuth_step = 360.0 / count($cruces);
+    $anillo = array();
+    foreach (array_values($cruces) as $j => $lista) {
+        $anillo[] = destino($radar['lat_rad'], $radar['lon_rad'], $lista[0] * BERTA_MILLA_NAUTICA_EN_METROS, deg2rad($j * $azimuth_step));
+    }
+    return [$anillo];
 }
 
-function create_muro(array &$radar, float $xa, float $ya, float $xb, float $yb, float $m) {
-
-    // coordenadas del radar en $xa, $ya
-    // coordenadas del último obstáculo en $x, $y
-    // línea de rango máximo en $m
+/**
+ * Muro final de cobertura: intersección de la recta radar -> último obstáculo con la recta de alcance máximo
+ * (y = m·x), más el punto de la recta de alcance a BERTA_MAX_WALL_HEIGHT si la intersección queda por debajo.
+ * Más allá del último nodo del screening, el suelo de visibilidad es la línea de visión que pasa por él
+ * (SRS-ALG-LOS 3.4.7); los screenings que ya traen el muro de PREDICT (3.6) acaban por encima de 30 km y no
+ * llegan aquí (ver calcula_cruces()).
+ *
+ * @param float $Rk radio de la esfera del acimut, k · R_dir (m)
+ * @return array lista de puntos [x, y] a añadir tras el último obstáculo (vacía si no hay muro)
+ */
+function create_muro(float $xa, float $ya, float $xb, float $yb, float $m, float $Rk): array
+{
     /* Intersección segmento - línea
-     * Segmento:
-     *   x = xa + t*(xb-xa)
-     *   y = ya + t*(yb-ya)
-     *   t [0,1]
-     *
-     * Línea:
+     *   x = xa + t*(xb-xa), y = ya + t*(yb-ya)
      *   y = m*x
-     *
-     * Intersección:
-     *                m*xa - ya
-     *   ti = - ---------------------
-     *           m*(xb-xa) - (yb-ya)
+     *   t = (m*xa - ya) / ((yb-ya) - m*(xb-xa))
      */
     $dx = $xb - $xa;
     $dy = $yb - $ya;
-    $t = ($m * $xa - $ya) / ($dy - $m * $dx);
-    if ($t >= 1) { // Más allá del último obstáculo
-        $xi = $xa + $t * $dx;   // Punto de intersección
-        $yi = $ya + $t * $dy;   // Punto de intersección
-
-        $alpha_m = atan($m);
-        $xil = (BERTA_MAX_WALL_HEIGHT + $radar['screening']['radioTerrestreAumentado']) * cos($alpha_m); // Punto límite del muro
-        $yil = (BERTA_MAX_WALL_HEIGHT + $radar['screening']['radioTerrestreAumentado']) * sin($alpha_m); // Punto límite del muro
-
-        if ($yi > $yil) $yil = $yi; // Punto de intersección por encima del límite del muro
-        return array(
-            $xi,
-            $yi,
-            $xil,
-            $yil,
-        );
+    $den = $dy - $m * $dx;
+    if (0.0 == $den) {
+        return array();
     }
-    return false;
+    $t = ($m * $xa - $ya) / $den;
+    if ($t < 1) { // la recta de alcance queda antes del último obstáculo
+        return array();
+    }
+    $xi = $xa + $t * $dx;
+    $yi = $ya + $t * $dy;
+    $radioTope = BERTA_MAX_WALL_HEIGHT + $Rk;
+    if (hypot($xi, $yi) >= $radioTope) {
+        // la intersección ya está por encima del tope del muro: basta con ella (antes se movía fuera de la recta)
+        return array([$xi, $yi]);
+    }
+    $alpha_m = atan($m);
+    return array([$xi, $yi], [$radioTope * cos($alpha_m), $radioTope * sin($alpha_m)]);
 }
 
 /*
  * CASO B
- * Funcion que calcula las coberturas cuando el nivel de vuelo FL, esta por debajo del radar
+ * Cobertura cuando el nivel de vuelo está por debajo del radar.
  *
- * @param array $radar (ENTRADA / SALIDA)
+ * @param array $radar (ENTRADA)
  * @param float $flm nivel de vuelo en metros (ENTRADA)
- * @return array malla[i][j] = array(lat,lon,cobertura)
+ * @return array lista de anillos [[lat, lon], ...]; vacía si no hay cobertura
  */
-function calculosFLdebajoRadar2(array &$radar, float $flm) {
-
-    $max_distancia_nm = 0; // distancia al obstáculo más lejano, en millas náuticas
-    $matriz_obstaculos = create_matriz_obstaculos($radar, $flm);
-
-    /*******************************
-    * INTERSECCIONES POR ACIMUT
-    *******************************/
-    $W = $flm +  $radar['screening']['radioTerrestreAumentado'];  // Radio de circunferencia del nivel de vuelo
-    $W += 0.01;                     // Suma 10 cm para evitar errores numéricos
-    // Esto es porque a veces el screening da dos valores de altitud consecutivos
-    // iguales. Si además coinciden con el FL, da lugar a errores al calcular
-    //la intersección ya que línea y circunferencia son tangentes.
-    logger(" D> Radio Terrestre Aumentado: {$radar['screening']['radioTerrestreAumentado']}m");
-    logger(" D> Radio Circunferencia al Nivel de Vuelo: {$W}m");
-
-    $intersec = create_matriz_intersecciones($radar, $matriz_obstaculos, $W, $max_distancia_nm);
-
-    /*******************************
-     * MALLA DE COBERTURA
-     ******************************/
-    // Este paso ha quedado obsoleto. Desde que unimos los polígonos usando martinez-rueda, ya no es necesario
-    // crear la malla de cobertura. Antes se preguntaban que celdas de la malla caían dentro de los polígonos, y
-    // se rellenaban rasterizando los polígonos en la malla.Se mantiene el código comentado por
-    // si se quiere volver a usar en el futuro.
-    /*
-     * esta configuración (precision = 2, resolucion = 0.01
-     * produce una malla de 395x529
-     * 43.74 -0.2    43.74 -0.19    43.74 -0.18    
-     * 43.73 -0.2    43.73 -0.19    43.73 -0.18    
-     * 43.72 -0.2    43.72 -0.19    43.72 -0.18  
-     */
-    // $precision_malla = 2;
-    // $resolucion_malla = pow(10, -$precision_malla);  // Resolución vertical [º] -> 0.01º  que equivale a 1.11 km
-    // $malla = create_malla($radar, $max_distancia_nm, $precision_malla, $resolucion_malla);
-    // if ( 0 == count($malla) ) {
-    //     $precision_malla++;
-    //     $resolucion_malla = pow(10, -$precision_malla);  // Resolución vertical [º] -> 0.01º  que equivale a 1.11 km
-    //     $malla = create_malla($radar, $max_distancia_nm, $precision_malla, $resolucion_malla, true);
-    // }
-
-    // [$malla_lat_lon, $malla_lat_lon_rows, $malla_lat_lon_cols, $malla_lat_nw, $malla_lon_nw] = $malla;
-    // Código de depuración (imprime la esquina sup izq de la malla en 3x3)
-    // for($i=0;$i<3; $i++) { for($j=0; $j<3; $j++) {
-    //    print $malla_lat_lon[$i][$j][0] . " " . $malla_lat_lon[$i][$j][1] . "    ";
-    // } print PHP_EOL; }
-
-    /*******************************
-     * POLÍGONO DE COBERTURA
-     *******************************/
-
-    $polygons = create_poligonos_cobertura($radar, $intersec/*, $malla*/);
-    return $polygons;
-
-    // for($i=0; $i<count($malla_lat_lon); $i++) {
-    //    for($j=0;$j<count($malla_lat_lon[$i]); $j++) {
-    //        print $malla_lat_lon[$i][$j][2];
-    //    }
-    //    print PHP_EOL;
-    // }
-    // $segments = marchingSquares($malla_lat_lon);
-    // $polygons = buildPolygonsFromSegments($segments);
+function calculosFLdebajoRadar2(array &$radar, float $flm): array
+{
+    $cruces = calcula_cruces($radar, $flm);
+    return poligonos_desde_intervalos($radar, intervalos_desde_cruces($cruces, false));
 }
 
 /**
- * Genera polígonos de cobertura que cubren las intersecciones y modifica la malla para marcar
- * con 1's y 0's las zonas donde hay cobertura.
- * Se tiene en cuenta el número de azimuts que existen en el screening, dado que la precisión
- * de PREDICT es configurable.
- * @param array $radar parámetros de radar
- * @param array $intersec lista de intersecciones para cada azimut
- * //param array $malla malla inicializada a 0's del tamaño de la cobertura (desde que unimos con martinz rueda, no se usa la malla)
+ * Perfil de cada acimut en coordenadas cartesianas respecto al centro de su esfera, independiente del nivel
+ * de vuelo. Se calcula una vez por radar y se guarda en una caché estática.
  *
- * @return array malla de cobertura (malla_lat_lon)
+ * Cada acimut j (j·360/total grados desde el norte, en sentido horario) tiene su propia esfera de radio
+ * Rk = k · R_dir(latitud del radar, acimut), la misma que usó PREDICT para escribir sus ángulos centrales
+ * (P2, ver radioDireccionalWGS84()). Un nodo (ángulo c, altura h) está en (x, y) = ((Rk+h)·sin c, (Rk+h)·cos c)
+ * y el radar en (0, Rk + torre + terreno). Las alturas del screening (EGM96) y los niveles de vuelo son
+ * altitudes sobre el nivel medio del mar, así que se comparan sin conversión.
+ *
+ * Los nodos son el perfil de altura mínima visible ya calculado por PREDICT, con la sombra del terreno
+ * aplicada (SRS-ALG-LOS 3.4.7, 4.1.1.3.1): se usan tal cual, unidos por rectas en x/y (3.2.4.1).
+ *
+ * Para cada acimut: Rk, x, y, ang (ángulo central), r2 (x²+y²) por punto y min2 (mínimo de x²+y² sobre el
+ * segmento k -> k+1), que permite descartar segmentos que no pueden cortar la circunferencia del nivel.
  */
-function create_poligonos_cobertura(array &$radar, array &$intersec/* , array &$malla */) {
-    // Cada celda es un polígono de 4 esquinas (sector anular)
-    // Se comprueba qué puntos de la malla están contenidos en cada polígono
-    // Para un punto [R=20NM, A=5º], la celda se define a partir de R en adelante y entre 4,5º y 5,5º
-
-    $debug = false;
-    $start_time = microtime(true);
-
-    $time_malla_coverage_total = 0;
-    $time_calcula_vertices_interseccion_total = 0;
-
-    // [$malla_lat_lon, $malla_lat_lon_rows, $malla_lat_lon_cols, $malla_lat_nw, $malla_lon_nw, $resolucion_malla] = $malla;
-
-    $polygons = array();
-
-    $lat_rad = $radar['lat_rad'];
-    $lon_rad = $radar['lon_rad'];
-    $lat90_rad = M_PI_2 - $lat_rad;  // Ángulo complementario en radianes
-    $cos_lat90 = cos($lat90_rad);
-    $sin_lat90 = sin($lat90_rad);
-    $azimuth_step = 360.0 / $radar['screening']['totalAzimuths']; 
-    
-    logger("[00%]", false); $countPct_old = 0;
-    $count_intersec = count($intersec);
-    for ($azimuth = 0; $azimuth < $count_intersec; $azimuth++) {
-        $countPct = $azimuth / $count_intersec;
-        if ( ($countPct - $countPct_old) >= 0.10 ) { logger("[" . round($countPct*100) . "%]", false); $countPct_old = $countPct; }
-
-        // transformar azimuth en un azimuth real
-        $azimuth_real = $azimuth * $azimuth_step; // MAL
-
-        $last = 1; // se empieza en la última fila con cobertura del polígono
-
-        // Para un punto [R=20NM, A=5º], la celda se define a partir de R en adelante y entre 4,5º y 5,5º
-        $a1_rad = deg2rad( $azimuth_real - ($azimuth_step / 2) );  // Primer ángulo [rad]
-        $a2_rad = deg2rad( $azimuth_real + ($azimuth_step / 2) );  // Segundo ángulo [rad]
-
-        // Cada lista de obstáculos se recorre hacia atrás empezando sin cobertura
-        $p1 = $p2 = $p3 = $p4 = array(); // Esquinas del polígono
-        $r1 = $r2 = 0; // Radios de las esquinas del polígono
-        $count_intersec_azi = count($intersec[$azimuth])-1;
-        for ($i = $count_intersec_azi; $i >= 0; $i--) {
-
-            if ($intersec[$azimuth][$i] != 0 && $last == 1) {     // Última fila con cobertura del polígono
-
-                // Para un punto [R=20NM, A=5º], la celda se define a partir de R y entre 4,5º y 5,5º
-                // Ùltimo radio [m]
-                $r2 = $intersec[$azimuth][$i] * BERTA_MILLA_NAUTICA_EN_METROS;             // Último radio [m]
-                $time_calcula_vertices_interseccion = microtime(true);
-                [$p1, $p2] = calcula_vertices_interseccion(
-                    $r2,
-                    $a1_rad,
-                    $a2_rad,
-                    $cos_lat90,
-                    $sin_lat90,
-                    $lat_rad,
-                    $lon_rad
-                );
-                $time_calcula_vertices_interseccion_total += microtime(true) - $time_calcula_vertices_interseccion;
-                $last = 0; // marcamos que en esta intersección ya no hay cobertura del polígono
-            }
-            elseif ($last == 0) {   // Primera fila con cobertura del polígono
-
-                // Para un punto [R=20NM, A=5º], la celda se define a partir de R y entre 4,5º y 5,5º
-                $r1 = $intersec[$azimuth][$i] * BERTA_MILLA_NAUTICA_EN_METROS;             // Último radio [m]
-                $time_calcula_vertices_interseccion = microtime(true);
-                [$p4, $p3] = calcula_vertices_interseccion(
-                    $r1,
-                    $a1_rad,
-                    $a2_rad,
-                    $cos_lat90,
-                    $sin_lat90,
-                    $lat_rad,
-                    $lon_rad
-                );
-                $time_calcula_vertices_interseccion_total += microtime(true) - $time_calcula_vertices_interseccion;
-
-                // Aumento de resolución
-                if (($r2 - $r1) >= BERTA_INTERSECTION_TOLERANCE_LIMIT_RAD) {   // Polígono demasiado largo
-                    $n_subdivisiones = (int)floor(2 * ($r2 - $r1) / (BERTA_INTERSECTION_TOLERANCE_LIMIT_M)) - 1;
-                    $poly = [$p1, $p2];
-
-                    // Subdivisiones
-                    $subdivisiones = array();
-                    for ($s = 1; $s <= $n_subdivisiones; $s++) {
-                        // Para un punto [R=20NM, A=5º], la celda se define a partir de R y entre 4,5º y 5,5º
-                        $r_subd  = $r2 - $s * ($r2 - $r1) / ($n_subdivisiones+1);    // Radio de subdivisión s [m]
-                        $time_calcula_vertices_interseccion = microtime(true);
-                        [$ps1, $ps2] = calcula_vertices_interseccion(
-                            $r_subd,
-                            $a1_rad,
-                            $a2_rad,
-                            $cos_lat90,
-                            $sin_lat90,
-                            $lat_rad,
-                            $lon_rad
-                        );
-                        $time_calcula_vertices_interseccion_total += microtime(true) - $time_calcula_vertices_interseccion;
-                        // apuntamos las soluciones del azimut derecho, y guardamos las del izquierdo
-
-                        $subdivisiones[] = $ps1;
-                        $poly[] = $ps2;
-                    }
-                    $poly[] = $p3;
-                    $poly[] = $p4;
-                    // $poly = ordenarVerticesHorario($poly); // no es necesario, los vértices ya se introducen ordenados
-                    // acabamos de copiar las soluciones del izquierdo que habíamos guardado, para
-                    // cerrar el polígono. Es el equivalente a apuntarlos todos y ordenar los vértices
-                    // en sentido horario (realmente anti-horario, pero da igual porque el algoritmo de 
-                    // punto en polígono no distingue entre ambos sentidos)
-                    $count_subdivisiones = count($subdivisiones) - 1;
-                    for ($s = $count_subdivisiones; $s >= 0; $s--) {
-                        $poly[] = $subdivisiones[$s];
-                    }
-
-                } else {
-                 // Polígono sin aumento de resolución y sin cerrar (no es necesario repetir el primer punto) [lat,lon] [º]
-                    $poly = [ $p1, $p2, $p3, $p4 ]; 
-                }
-                $polygons[] = $poly;
-                // Se hallan los puntos del mallado contenidos en el polígono
-                // $timer_malla_coverage = microtime(true);
-                // set_malla_coverage($malla_lat_lon, $poly, $resolucion_malla, $malla_lat_lon_rows, $malla_lat_lon_cols, $malla_lat_nw, $malla_lon_nw);
-                // $time_malla_coverage_total += microtime(true) - $timer_malla_coverage;
-                $last = 1;
-            }
-        }
+function perfil_cartesiano(array &$radar): array
+{
+    static $cache = array();
+    $clave = $radar['radar'] . '|' . ($radar['screening_file'] ?? '');
+    if (isset($cache[$clave])) {
+        return $cache[$clave];
     }
 
-    logger("[100%]" . PHP_EOL, false);
-    logger(" D> Tiempo total generación malla: " . round(microtime(true) - $start_time, 3) . "s");
-    // logger(" I> Tiempo en set_malla_coverage: " . round($time_malla_coverage_total,3) . "s");
-    logger(" D> Tiempo en calcula_vertices_interseccion: " . round($time_calcula_vertices_interseccion_total,3) . "s");
-    logger(" D> " . "Info memory_usage(" . convertBytes(memory_get_usage(false)) . ") " .
-        "Memory_peak_usage(" . convertBytes(memory_get_peak_usage(false)) . ")");
-    $n_polygons = count($polygons);
-    logger(" V> Número de polígonos para la unión: " . $n_polygons);
-    if ( $n_polygons == 0) {
-        logger(" D> No hay polígonos de cobertura, se devuelve un polígono vacío");
+    $kFactor = $radar['screening']['k-factor'];
+    $altRadar = $radar['screening']['towerHeight'] + $radar['screening']['terrainHeight'];
+    $totalAzimuths = count($radar['screening']['listaAzimuths']);
+    $perfil = array();
+    foreach ($radar['screening']['listaAzimuths'] as $azimut => $listaObstaculos) {
+        $Rk = $kFactor * radioDireccionalWGS84($radar['lat_rad'], deg2rad($azimut * 360.0 / $totalAzimuths));
+        $x = [0.0]; $y = [$Rk + $altRadar]; $ang = [0.0]; // el radar es el primer punto
+        foreach ($listaObstaculos as $i => $obstaculo) {
+            if (0 == $i) {
+                continue; // obstáculo 0 = el propio radar, insertado al cargar el screening
+            }
+            $r = $Rk + $obstaculo['altura'];
+            $a = $obstaculo['angulo'];
+            $x[] = $r * sin($a); $y[] = $r * cos($a); $ang[] = $a;
+        }
+        $n = count($x);
+        $r2 = array(); $min2 = array();
+        for ($k = 0; $k < $n; $k++) {
+            $r2[$k] = $x[$k] * $x[$k] + $y[$k] * $y[$k];
+        }
+        for ($k = 0; $k < $n - 1; $k++) {
+            $dx = $x[$k + 1] - $x[$k]; $dy = $y[$k + 1] - $y[$k];
+            $A = $dx * $dx + $dy * $dy;
+            $t = ($A > 0) ? -($x[$k] * $dx + $y[$k] * $dy) / $A : 0.0;
+            $min2[$k] = ($t > 0 && $t < 1)
+                ? (($x[$k] + $t * $dx) ** 2 + ($y[$k] + $t * $dy) ** 2)
+                : min($r2[$k], $r2[$k + 1]);
+        }
+        $perfil[$azimut] = array('Rk' => $Rk, 'x' => $x, 'y' => $y, 'ang' => $ang, 'r2' => $r2, 'min2' => $min2);
+    }
+    return $cache[$clave] = $perfil;
+}
+
+/**
+ * Cruces entre la circunferencia del nivel de vuelo y el perfil (más el muro final) de cada acimut.
+ * Sustituye a create_matriz_obstaculos() + create_matriz_intersecciones().
+ * Cada punto se clasifica una sola vez como dentro (r² < W²) o fuera, así que la paridad de los cruces
+ * es siempre correcta sin sumar 10 cm a W ni usar épsilon.
+ * Todo se calcula en la esfera de cada acimut (radio $p['Rk']), así que las distancias devueltas son
+ * distancias sobre el suelo (geodésicas WGS84), listas para destino().
+ *
+ * @return array [acimut => lista de distancias en NM, en orden desde el radar]
+ */
+function calcula_cruces(array &$radar, float $flm): array
+{
+    $perfil = perfil_cartesiano($radar);
+
+    $cruces = array();
+    foreach ($perfil as $azimut => $p) {
+        $Rk = $p['Rk'];
+        $W = $Rk + $flm; // radio de la circunferencia del nivel de vuelo
+        $W2 = $W * $W;
+        $alpha_max = calculaAnguloMaximaCobertura($radar, $flm, $Rk);
+        $m = tan(M_PI_2 - $alpha_max); // recta de alcance máximo
+        // número de puntos con ángulo central <= alpha_max (los ángulos son crecientes)
+        $lo = 0; $hi = count($p['ang']);
+        while ($lo < $hi) {
+            $mid = ($lo + $hi) >> 1;
+            if ($p['ang'][$mid] <= $alpha_max) $lo = $mid + 1; else $hi = $mid;
+        }
+        $n = $lo;
+        $lista = array();
+        for ($k = 0; $k < $n - 1; $k++) {
+            $dentro1 = $p['r2'][$k] < $W2;
+            $dentro2 = $p['r2'][$k + 1] < $W2;
+            if ($dentro1 === $dentro2 && ($dentro1 || $p['min2'][$k] >= $W2)) {
+                continue; // el segmento no puede cortar la circunferencia
+            }
+            cruces_segmento($p['x'][$k], $p['y'][$k], $p['x'][$k + 1], $p['y'][$k + 1],
+                $p['r2'][$k] - $W2, $p['r2'][$k + 1] - $W2, $Rk, $lista);
+        }
+        // muro final, si el último punto conservado no es ya un muro
+        if ($n >= 2) {
+            $xb = $p['x'][$n - 1]; $yb = $p['y'][$n - 1];
+            if (sqrt($p['r2'][$n - 1]) - $Rk <= 30000) {
+                $fprev = $p['r2'][$n - 1] - $W2;
+                foreach (create_muro(0.0, $p['y'][0], $xb, $yb, $m, $Rk) as [$xm, $ym]) {
+                    $fm = $xm * $xm + $ym * $ym - $W2;
+                    cruces_segmento($xb, $yb, $xm, $ym, $fprev, $fm, $Rk, $lista);
+                    $xb = $xm; $yb = $ym; $fprev = $fm;
+                }
+            }
+        }
+        $cruces[$azimut] = $lista;
+    }
+    return $cruces;
+}
+
+/**
+ * Cruces de un segmento con la circunferencia de radio W. $f1 y $f2 son x²+y²-W² en los extremos,
+ * calculados una sola vez por punto para que dos segmentos contiguos clasifiquen igual el punto común.
+ * Añade a $lista la distancia (NM, sobre el suelo: ángulo central · Rk) de cada cruce.
+ */
+function cruces_segmento(float $x1, float $y1, float $x2, float $y2, float $f1, float $f2, float $Rk, array &$lista): void
+{
+    $dx = $x2 - $x1;
+    $dy = $y2 - $y1;
+    $A = $dx * $dx + $dy * $dy;
+    if (0.0 == $A) {
+        return;
+    }
+    $B = 2 * ($x1 * $dx + $y1 * $dy);
+    $C = $f1;
+    $ts = array();
+    if (($f1 < 0) !== ($f2 < 0)) {
+        // un extremo dentro y otro fuera: exactamente un cruce en [0,1]
+        $s = sqrt(max(0.0, $B * $B - 4 * $A * $C));
+        $q = -0.5 * ($B + ($B >= 0 ? $s : -$s)); // fórmula estable
+        $t1 = $q / $A;
+        $t2 = (0.0 != $q) ? $C / $q : $t1;
+        $e1 = ($t1 < 0) ? -$t1 : (($t1 > 1) ? $t1 - 1 : 0.0);
+        $e2 = ($t2 < 0) ? -$t2 : (($t2 > 1) ? $t2 - 1 : 0.0);
+        $ts[] = max(0.0, min(1.0, ($e1 <= $e2) ? $t1 : $t2));
+    } elseif ($f1 >= 0) {
+        // los dos extremos fuera: dos cruces si el segmento entra en el círculo
+        $tv = -$B / (2 * $A);
+        if ($tv > 0 && $tv < 1 && ($C - $B * $B / (4 * $A)) < 0) {
+            $s = sqrt($B * $B - 4 * $A * $C);
+            $ts[] = (-$B - $s) / (2 * $A);
+            $ts[] = (-$B + $s) / (2 * $A);
+        }
+    } // los dos dentro: un segmento dentro de un círculo no puede salir de él
+    foreach ($ts as $t) {
+        $xi = $x1 + $t * $dx;
+        $yi = $y1 + $t * $dy;
+        $lista[] = $Rk * atan2($xi, $yi) / BERTA_MILLA_NAUTICA_EN_METROS; // ángulo central desde el eje y
+    }
+}
+
+/**
+ * Convierte los cruces de cada acimut en intervalos cubiertos [inicio, fin] en NM.
+ * Por debajo del radar el perfil empieza por encima del nivel: (c0,c1), (c2,c3)...
+ * Por encima del radar empieza por debajo: [0,c0], (c1,c2)...
+ */
+function intervalos_desde_cruces(array $cruces, bool $encima): array
+{
+    $intervalos = array();
+    foreach (array_values($cruces) as $j => $lista) {
+        if ($encima) {
+            array_unshift($lista, 0.0);
+        }
+        $iv = array();
+        for ($i = 0; $i + 1 < count($lista); $i += 2) {
+            if ($lista[$i + 1] > $lista[$i]) {
+                $iv[] = [$lista[$i], $lista[$i + 1]];
+            }
+        }
+        $intervalos[$j] = $iv;
+    }
+    return $intervalos;
+}
+
+/**
+ * Contorno de la cobertura a partir de los intervalos de cada acimut, sin unión de polígonos.
+ * El acimut j cubre [j·paso - paso/2, j·paso + paso/2]. Se generan las aristas del borde (arcos en cada
+ * intervalo y tramos radiales donde sólo un acimut vecino tiene cobertura) y se encadenan en anillos.
+ * Sustituye a create_poligonos_cobertura(): sin solape de 20 m, sin redondeo de ángulos y sin Martinez-Rueda.
+ *
+ * @param array $intervalos [j => [[inicio_nm, fin_nm], ...]]
+ * @return array lista de anillos [[lat, lon], ...] (sin repetir el primer punto), mismo formato que getArray()
+ */
+function poligonos_desde_intervalos(array $radar, array $intervalos): array
+{
+    $N = count($intervalos);
+    if (0 == $N) {
         return array();
     }
-    $time_union = microtime(true);
-    $mr_polygons = array();
-    foreach($polygons as $polygon) {
-        $mr_polygons[] = MR\Polygon::create()->fillFromArray($polygon);
-    }
-    $p_mr1 = MR\Algorithm::unionMany($mr_polygons);
-    logger(" D> Tiempo en union: " . round(microtime(true) - $time_union,3) . "s");
-    logger(" D> " . "Info memory_usage(" . convertBytes(memory_get_usage(false)) . ") " .
-        "Memory_peak_usage(" . convertBytes(memory_get_peak_usage(false)) . ")");
-    return $p_mr1->getArray();
-}
+    $paso = 360.0 / $N;
 
-/*
- * Convierte el fichero de screening en una matriz de obstáculos teniendo en cuenta el radio terrestre
- * @param array $radar Datos del sensor
- * @param float $flm Nivel de vuelo en metros
- * @return array matriz de obstáculos con respecto al centro de la tierra
- *
- */
-function create_matriz_obstaculos(array &$radar, float $flm)
-{
-    $debug = false;
-
-    // Ángulo central máximo según rango en millas (sin tener en cuenta el nivel de vuelo)
-    // $alpha_max = ($radar['screening']['range'] * BERTA_MILLA_NAUTICA_EN_METROS) / $radar['screening']['radioTerrestreAumentado'];
-
-    // este si tiene en cuenta el nivel de vuelo
-    $alpha_max = calculaAnguloMaximaCobertura($radar, $flm);
-    logger(" V> Ángulo central máximo según rango en fichero screening: " . round($alpha_max,3) . "rad / " .
-         round(rad2deg($alpha_max),3) . "º / " .
-         round($alpha_max*$radar['screening']['radioTerrestreAumentado']/BERTA_MILLA_NAUTICA_EN_METROS,3) .  "NM");
-    // línea de rango máximo
-    $m = tan(pi() / 2 - $alpha_max); // pi()/2 = 90º en radianes
-
-    $matriz_obstaculos = []; // la estructura es [numero de azimuth][numero de obstaculo]
-    foreach ($radar['screening']['listaAzimuths'] as $azimut => $listaObstaculos) {
-        $xa = $xb = $yb = $alt = 0.0;
-        $ya = $radar['screening']['towerHeight'] +
-            $radar['screening']['terrainHeight'] +
-            $radar['screening']['radioTerrestreAumentado'];
-        // se añade el radar como primer obstáculo (ojo porque ya estaba añadido al cargar screening)
-        // $matriz_obstaculos[$azimut][0] = [$xa, $ya];
-        if ($debug)
-            print "[0,$azimut] alt: $alt => $xa,$ya" . PHP_EOL;
-
-        $i = 0;
-        foreach ($listaObstaculos as $i => $obstaculo) {
-            $alt = $obstaculo['altura']; // Altitud del obstáculo i
-            $ang = $obstaculo['angulo']; // Ángulo central del obstáculo i
-            if ( $ang > $alpha_max ) { // generar muro
-                // print "Generando muro en azimut $azimut, obstáculo $i, altitud $alt, ángulo $ang" . PHP_EOL;
-                $i--; // el muro siempre se añade a continuación del obstáculo, pero
-                // en este caso lo añadimos en lugar del actual.
-                break;
-            }
-
-            $r = $radar['screening']['radioTerrestreAumentado'] + $alt; // Radio del obstáculo
-            $xb = $r * sin($ang); // Coordenada horizontal del obstáculo
-            $yb = $r * cos($ang); // Coordenada vertical del obstáculo
-            if ($debug)
-                print "[" . ($i + 1) . ",$azimut] alt: $alt, ang: $ang, r: $r => $xb,$yb" . PHP_EOL;
-
-            $matriz_obstaculos[$azimut][$i] = [$xb, $yb];
+    // ordenar y fusionar intervalos que se tocan dentro de cada acimut
+    $bins = array();
+    for ($j = 0; $j < $N; $j++) {
+        $iv = $intervalos[$j] ?? array();
+        usort($iv, fn($a, $b) => $a[0] <=> $b[0]);
+        $fusion = array();
+        foreach ($iv as [$s, $e]) {
+            if ($e <= $s) continue;
+            $u = count($fusion) - 1;
+            if ($u >= 0 && $s <= $fusion[$u][1]) $fusion[$u][1] = max($fusion[$u][1], $e);
+            else $fusion[] = [$s, $e];
         }
+        $bins[$j] = $fusion;
+    }
 
-        $i++;
-        // Si no existe muro final, se calcula el muro: el primer punto será la intersección
-        // entre la línea que forman el radar y el último punto con la línea de máximo rango.
-        if ($alt <= 30000) {
-            $ret = create_muro($radar, $xa, $ya, $xb, $yb, $m);
-            if ( $ret !== false ) { // no es necesario insertarlo porque el muro queda detrás del último obstáculo
-                [$xi, $yi, $xil, $yil] = $ret;
-                // Se añaden los dos nuevos puntos
-                $matriz_obstaculos[$azimut][$i++] = [$xi, $yi];
-                $matriz_obstaculos[$azimut][$i++] = [$xil, $yil];
-                // print "[$azimut, $i] => $xi,$yi" . PHP_EOL;
-                // print "[$azimut, $i] => $xil,$yil" . PHP_EOL;
-            }
+    // aristas dirigidas en el plano (u = índice de frontera de acimut, v = distancia), región a la izquierda
+    // dirección: 0 = +u, 1 = +v, 2 = -u, 3 = -v
+    $salidas = array();
+    $puntos = array();
+    $arista = function (int $k1, float $r1, int $k2, float $r2, int $dir) use (&$salidas, &$puntos, $N): void {
+        $k1 %= $N; $k2 %= $N;
+        $a = $k1 . '|' . $r1; $b = $k2 . '|' . $r2;
+        $puntos[$a] = [$k1, $r1]; $puntos[$b] = [$k2, $r2];
+        $salidas[$a][] = [$b, $dir];
+    };
+    for ($j = 0; $j < $N; $j++) {
+        foreach ($bins[$j] as [$s, $e]) {
+            $arista($j, $s, $j + 1, $s, 0);   // arco inferior
+            $arista($j + 1, $e, $j, $e, 2);   // arco superior
         }
     }
-    return $matriz_obstaculos;
-}
+    $cubre = function (array $set, float $x): bool {
+        foreach ($set as [$s, $e]) if ($x > $s && $x < $e) return true;
+        return false;
+    };
+    for ($k = 0; $k < $N; $k++) { // frontera k, entre el acimut k-1 y el k
+        $L = $bins[($k - 1 + $N) % $N];
+        $R = $bins[$k];
+        $cortes = array();
+        foreach ([$L, $R] as $set) foreach ($set as [$s, $e]) { $cortes[(string) $s] = $s; $cortes[(string) $e] = $e; }
+        $cortes = array_values($cortes);
+        sort($cortes);
+        for ($i = 0; $i < count($cortes) - 1; $i++) {
+            $a = $cortes[$i]; $b = $cortes[$i + 1]; $medio = 0.5 * ($a + $b);
+            $l = $cubre($L, $medio); $r = $cubre($R, $medio);
+            if ($l && !$r) $arista($k, $a, $k, $b, 1);      // región a la izquierda de la frontera
+            elseif ($r && !$l) $arista($k, $b, $k, $a, 3);  // región a la derecha de la frontera
+        }
+    }
 
-/*
- * Calcula intersecciones a partir de la matriz de obstáculos
- * @param array $radar parámetros del radar 
- * @param array $matriz_obstaculos
- * @param float $W radio de la circunferencia del nivel de vuelo
- * @param float $max_distancia_nm se actualiza la máxima distancia de cobertura en NM después de los cálculos
- * @return array matriz intersecciones
- */
-function create_matriz_intersecciones(array &$radar, array &$matriz_obstaculos, float $W, float &$max_distancia_nm) {
-    $debug = false;
-
-    // Intersección entre nivel de vuelo (arco de circunferencia) y polilínea de screening para acimuth a
-    $intersec = array();
-    for ($azimuth = 0; $azimuth < count($matriz_obstaculos); $azimuth++) {
-        $count = 0;
-        $intersec[$azimuth] = array();
-        for ($obs = 0; $obs < count($matriz_obstaculos[$azimuth]) - 1; $obs++) {
-
-            $x1 = $matriz_obstaculos[$azimuth][$obs][0];
-            $y1 = $matriz_obstaculos[$azimuth][$obs][1];
-            $x2 = $matriz_obstaculos[$azimuth][$obs + 1][0];
-            $y2 = $matriz_obstaculos[$azimuth][$obs + 1][1];
-
-            $dx = $x2 - $x1;
-            $dy = $y2 - $y1;
-            /* Segmento:
-             *   x = x1 + t*dx
-             *   y = y1 + t*dy
-             * Circunferencia:
-             *   x^2 + y^2 = W^2
-            */
-            // Coeficientes At^2 + Bt + C=0
-            $A = $dx * $dx + $dy * $dy;
-            $B = 2 * ($x1 * $dx + $y1 * $dy);
-            $C = $x1 * $x1 + $y1 * $y1 - $W * $W;
-
-            // Discriminante
-            $D = $B * $B - 4 * $A * $C;
-            //print "$azimuth,$obs: " . json_encode($matriz_obstaculos[$azimuth][$obs]) . PHP_EOL;
-            //print "rowsX: $obs Azimut: $azimuth x1: $x1 y1: $y1 x2: $x2 y2: $y2" . PHP_EOL;
-            //print "A: $A B: $B C: $C D: $D" . PHP_EOL;
-            $epsilon = 1e-12 * max(1.0, abs($B), abs($C));
-
-            // $A suficientemente distinto de 0 → sí es cuadrática
-            // $D no claramente negativo → hay raíces reales o casi reales
-            if ((abs($A) > $epsilon) && $D >= -$epsilon) {
-                //if (($D >= 0) && ($A != 0)) {       // Hay intersección
-
-                $sqrt_d = sqrt($D);
-                $A2 = $A * 2;
-                $t1 = (-$B - $sqrt_d) / $A2;
-                $t2 = (-$B + $sqrt_d) / $A2;
-
-                // Asegurarse de que la primera solución es la menor
-                if ($t1 > $t2)
-                    [$t1, $t2] = [$t2, $t1];
-                // print "t1: $t1 t2: $t2" . PHP_EOL;
-                foreach ([$t1, $t2] as $t) {
-                    if ($t >= 0 && $t <= 1) {   // Límites del segmento
-                        // print "t1: $t1 t2: $t2 DENTRO SEGMENTO" . PHP_EOL;
-
-                        $xi = $x1 + $t * $dx;   // Punto de intersección
-                        $yi = $y1 + $t * $dy;   // Punto de intersección
-
-                        // Distancia del radar a la intersección, un acimut por columna [nm]
-                        $alpha = M_PI / 2 - atan2($yi, $xi);    // atan2() pone el ángulo 0º en x=1, y=0, en sentido antihorario
-                        $dist_nm = ($radar['screening']['radioTerrestreAumentado'] * $alpha) / BERTA_MILLA_NAUTICA_EN_METROS;
-                        if ($dist_nm > $max_distancia_nm)
-                            $max_distancia_nm = $dist_nm;
-                        $intersec[$azimuth][$count] = $dist_nm;
-
-                        if ($debug)
-                            print "intersec count: $count obs: $obs azimut: $azimuth => dist_nm: $dist_nm" . PHP_EOL;
-
-                        $count++;
+    // encadenar aristas en anillos; en un vértice con varias salidas se prefiere girar a la izquierda
+    $preferencia = array(0 => [1, 0, 3], 1 => [2, 1, 0], 2 => [3, 2, 1], 3 => [0, 3, 2]);
+    $anillos = array();
+    foreach (array_keys($salidas) as $inicio) {
+        while (!empty($salidas[$inicio])) {
+            $anillo = array($inicio);
+            [$actual, $dir] = array_pop($salidas[$inicio]);
+            while ($actual !== $inicio) {
+                $anillo[] = $actual;
+                $opciones = $salidas[$actual] ?? array();
+                if (empty($opciones)) {
+                    logger(" E> Contorno abierto en poligonos_desde_intervalos (vértice {$actual})");
+                    break;
+                }
+                $elegida = array_key_first($opciones);
+                foreach ($preferencia[$dir] as $quiero) {
+                    foreach ($opciones as $i => $o) {
+                        if ($o[1] === $quiero) { $elegida = $i; break 2; }
                     }
+                }
+                [$siguiente, $dir] = $opciones[$elegida];
+                unset($salidas[$actual][$elegida]);
+                $actual = $siguiente;
+            }
+            $anillos[] = $anillo;
+        }
+    }
+
+    // a lat/lon, subdividiendo los lados radiales largos
+    $latlon = array();
+    $aLatLon = function (int $k, float $r) use ($radar, $paso, &$latlon): array {
+        $clave = $k . '|' . $r;
+        if (!isset($latlon[$clave])) {
+            $latlon[$clave] = ($r <= 0.0)
+                ? [rad2deg($radar['lat_rad']), rad2deg($radar['lon_rad'])]
+                : destino($radar['lat_rad'], $radar['lon_rad'], $r * BERTA_MILLA_NAUTICA_EN_METROS, deg2rad($k * $paso - $paso / 2));
+        }
+        return $latlon[$clave];
+    };
+    $resultado = array();
+    foreach ($anillos as $anillo) {
+        $poly = array();
+        $n = count($anillo);
+        for ($i = 0; $i < $n; $i++) {
+            [$k1, $r1] = $puntos[$anillo[$i]];
+            [$k2, $r2] = $puntos[$anillo[($i + 1) % $n]];
+            $p = $aLatLon($k1, $r1);
+            if (empty($poly) || $poly[count($poly) - 1] != $p) $poly[] = $p;
+            if ($k1 === $k2 && abs($r2 - $r1) > BERTA_SUBDIVISION_RADIAL_NM) {
+                $ns = (int) ceil(abs($r2 - $r1) / BERTA_SUBDIVISION_RADIAL_NM);
+                for ($s = 1; $s < $ns; $s++) {
+                    $poly[] = $aLatLon($k1, $r1 + ($r2 - $r1) * $s / $ns);
                 }
             }
         }
+        if (count($poly) > 1 && $poly[0] == $poly[count($poly) - 1]) array_pop($poly);
+        if (count($poly) >= 3) $resultado[] = $poly;
     }
-    return $intersec;
+    return $resultado;
 }
 
-/*
- * Función que calcula los vértices de intersección entre el círculo definido por el radio r y el sector anular definido por los ángulos a1 y a2
- * Se optimiza para no calcular sin(a1), cos(a1), sin(a2), cos(a2)
- * Se corrige el azimuth con una tolerancia para asegurar solape entre polígonos
- * @param float $cos_lat90 depende del radar, no cambia
- * @param float $sin_lat90 depende del radar, no cambia
- * @param float $lat_rad depende del radar, no cambia
- * @param float $lon_rad depende del radar, no cambia
- * 
- * @return array con los vértices de intersección [lat, lon] [º]
+/**
+ * Problema directo sobre el elipsoide WGS84 (Vincenty): punto a $dist_m metros del radar, medidos sobre la
+ * geodésica que sale con rumbo $az_rad. Es como PREDICT sitúa los puntos de un radial (SRS-ALG-LOS 3.2.2.1,
+ * 3.2.2.3): la distancia sobre el suelo de un nodo es su ángulo central · k · R_dir, y el punto está a esa
+ * distancia sobre la geodésica. Sustituye a calcula_vertices_interseccion(), cuya fórmula de longitud era
+ * aproximada y trabajaba sobre una esfera.
+ * Comprobado con valores conocidos: 111.319,49 m al este por el ecuador dan 1,0000000°, y 110.574,39 m al
+ * norte desde el ecuador dan 1,0000000°.
+ *
+ * @param float $lat_rad latitud del origen (rad)
+ * @param float $lon_rad longitud del origen (rad)
+ * @param float $dist_m distancia sobre el elipsoide (m)
+ * @param float $az_rad acimut inicial desde el norte (rad)
+ * @return array [lat, lon] en grados
  */
-function calcula_vertices_interseccion(
-    float $r,
-    float $a1_rad,
-    ?float $a2_rad,
-    float $cos_lat90,
-    float $sin_lat90,
-    float $lat_rad,
-    float $lon_rad
-) {
-
-    $debug = false;
-
-    static $a1a2_cache = [];
-    // static $called = 0;
-
-    $a1_rad  = round($a1_rad, BERTA_INTERSECTION_CACHE_TOLERANCE);
-
-    if ( $debug )
-        printf("INFO r: %.20f, a1_rad: %.20f, cos_lat90: %.20f, sin_lat90: %.20f, lat_rad: %.20f, lon_rad: %.20f" . PHP_EOL,
-            $r, $a1_rad, $cos_lat90, $sin_lat90, $lat_rad, $lon_rad);
-
-    $alpha = $r / BERTA_RADIO_TERRESTRE;
-    $cos_alpha = cos($alpha);
-    $sin_alpha = sin($alpha);
-    
-    if ( $debug )
-        print "cos_alpha: {$cos_alpha} sin_alpha: {$sin_alpha}" . PHP_EOL;
-
-    
-    [$cos_a1, $sin_a1] = getCached($a1a2_cache, (string) $a1_rad, function () use ($a1_rad) {
-        return [
-            cos($a1_rad),
-            sin($a1_rad),
-        ];
-    });
-    
-/*
-    $cos_a1 = cos($a1_rad);
-    $sin_a1 = sin($a1_rad);
-*/
-    if ( $debug )
-        print "cos_a1: {$cos_a1} sin_a1: {$sin_a1}" . PHP_EOL;
-
-    $cos_lat90xcos_alpha2 = $cos_lat90 * $cos_alpha;
-    $sin_lat90xsin_alpha2 = $sin_lat90 * $sin_alpha;
-
-    // Teorema del Coseno Esférico - Latitud
-    $cos_lat1 = $cos_lat90xcos_alpha2 +
-        $sin_lat90xsin_alpha2 * $cos_a1;
-    $cos_lat1 = max(-1.0, min(1.0, $cos_lat1)); // clamp
-    $asin_lat1_rad = asin($cos_lat1);
-    $lat1_rad = $asin_lat1_rad - $lat_rad;
-
-    // Teorema del Coseno Esférico - Longitud (optimizada para no usar cos(asin_lat1_rad))
-    $cos_par1 = cos($lat1_rad) * $cos_alpha +
-        sin($lat1_rad) * $sin_alpha * $cos_a1;
-    $cos_par1 = max(-1.0, min(1.0, $cos_par1));  // clamp    
-    
-    $cos_lat_abs1 = sqrt(1.0 - $cos_lat1 * $cos_lat1);
-    $lon1_d = acos($cos_par1) / $cos_lat_abs1;
- 
-    if ( $debug )
-        print "cos_lat_abs1: {$cos_lat_abs1} cos_par1: {$cos_par1} lon1_d: {$lon1_d}" . PHP_EOL;
-
-    // Signo según sin(ángulo)
-    $lon1_d = $lon_rad + (($sin_a1 >= 0) ? $lon1_d : -$lon1_d);
-
-    if ( $debug )
-        print "lon1_d: {$lon1_d}" . PHP_EOL;
-
-    // Corrección al acimut (+ x metros para asegurar solape entre polígonos)
-    // a1
-    $asin_lat1_rad += BERTA_INTERSECTION_TOLERANCE_LIMIT_RAD * $sin_a1;
-    $lon1_d -= BERTA_INTERSECTION_TOLERANCE_LIMIT_RAD * $cos_a1;
-
-    if ( $debug )
-        print "asin_lat1_rad: {$asin_lat1_rad} lon1_d: {$lon1_d}" . PHP_EOL;
-
-    $p1 = [rad2deg($asin_lat1_rad), rad2deg($lon1_d)];
-    
-    //print "INFO " . serialize($p1) . PHP_EOL; exit(0);
-    
-    if ( !is_null($a2_rad) ) {
-        
-        $a2_rad  = round($a2_rad, BERTA_INTERSECTION_CACHE_TOLERANCE);
-        [$cos_a2, $sin_a2] = getCached($a1a2_cache, (string) $a2_rad, function () use ($a2_rad) {
-            return [
-                cos($a2_rad),
-                sin($a2_rad),
-            ];
-        });
-        /*
-        $cos_a2 = cos($a2_rad);
-        $sin_a2 = sin($a2_rad);
-        */
-        $cos_lat2 = $cos_lat90xcos_alpha2 +
-            $sin_lat90xsin_alpha2 * $cos_a2;
-        $cos_lat2 = max(-1.0, min(1.0, $cos_lat2)); // clamp
-        $asin_lat2_rad = asin($cos_lat2);
-        $lat2_rad = $asin_lat2_rad - $lat_rad;
-
-        $cos_par2 = cos($lat2_rad) * $cos_alpha +
-            sin($lat2_rad) * $sin_alpha * $cos_a2;
-        $cos_par2 = max(-1.0, min(1.0, $cos_par2)); // clamp
-
-        $cos_lat_abs2 = sqrt(1.0 - $cos_lat2 * $cos_lat2);
-        $lon2_d = acos($cos_par2) / $cos_lat_abs2;
-
-        $lon2_d = $lon_rad + (($sin_a2 >= 0) ? $lon2_d : -$lon2_d);
-
-        // a2
-        $asin_lat2_rad -= BERTA_INTERSECTION_TOLERANCE_LIMIT_RAD * $sin_a2;
-        $lon2_d += BERTA_INTERSECTION_TOLERANCE_LIMIT_RAD * $cos_a2;
-        $p2 = [rad2deg($asin_lat2_rad), rad2deg($lon2_d)];
-
-        //if ( $debug ) 
-        //    print "CACHE: " . $called++ . " " . /* count($alpha_cache) . " " . */ count($a1a2_cache) . PHP_EOL;
-        // print json_encode([$p1, $p2]) . PHP_EOL;
-        return [$p1, $p2];
+function destino(float $lat_rad, float $lon_rad, float $dist_m, float $az_rad): array
+{
+    $a = BERTA_WGS84_A; $f = BERTA_WGS84_F; $b = $a * (1 - $f);
+    $U1 = atan((1 - $f) * tan($lat_rad));
+    $sigma1 = atan2(tan($U1), cos($az_rad));
+    $sinAlpha = cos($U1) * sin($az_rad);
+    $cos2Alpha = 1 - $sinAlpha * $sinAlpha;
+    $u2 = $cos2Alpha * ($a * $a - $b * $b) / ($b * $b);
+    $A = 1 + $u2 / 16384 * (4096 + $u2 * (-768 + $u2 * (320 - 175 * $u2)));
+    $B = $u2 / 1024 * (256 + $u2 * (-128 + $u2 * (74 - 47 * $u2)));
+    $sigma = $dist_m / ($b * $A);
+    for ($i = 0; $i < 100; $i++) {
+        $cos2SigmaM = cos(2 * $sigma1 + $sigma);
+        $sinSigma = sin($sigma);
+        $deltaSigma = $B * $sinSigma * ($cos2SigmaM + $B / 4 * (cos($sigma) * (-1 + 2 * $cos2SigmaM ** 2)
+            - $B / 6 * $cos2SigmaM * (-3 + 4 * $sinSigma ** 2) * (-3 + 4 * $cos2SigmaM ** 2)));
+        $anterior = $sigma;
+        $sigma = $dist_m / ($b * $A) + $deltaSigma;
+        if (abs($sigma - $anterior) < 1e-12) break;
     }
-    //if ( $debug )
-    //    print "CACHE: " . $called++ . " " . /* count($alpha_cache) . " " . */ count($a1a2_cache) . PHP_EOL;
-    // print json_encode($p1) . PHP_EOL;
-    return [$p1];
+    $sinSigma = sin($sigma); $cosSigma = cos($sigma);
+    $cos2SigmaM = cos(2 * $sigma1 + $sigma);
+    $tmp = sin($U1) * $sinSigma - cos($U1) * $cosSigma * cos($az_rad);
+    $lat2 = atan2(sin($U1) * $cosSigma + cos($U1) * $sinSigma * cos($az_rad), (1 - $f) * sqrt($sinAlpha * $sinAlpha + $tmp * $tmp));
+    $lambda = atan2($sinSigma * sin($az_rad), cos($U1) * $cosSigma - sin($U1) * $sinSigma * cos($az_rad));
+    $C = $f / 16 * $cos2Alpha * (4 + $f * (4 - 3 * $cos2Alpha));
+    $L = $lambda - (1 - $C) * $f * $sinAlpha * ($sigma + $C * $sinSigma * ($cos2SigmaM + $C * $cosSigma * (-1 + 2 * $cos2SigmaM ** 2)));
+    return [rad2deg($lat2), rad2deg($lon_rad + $L)];
 }
 
 /*
@@ -852,231 +619,4 @@ function perpendicular_distance(array $pt, array $line) {
     $ay = $pvy - $dsy;
 
     return sqrt($ax * $ax + $ay * $ay);
-}
-
-/*
- * Implementación del algoritmo de Marching Squares para extraer segmentos de contorno
- * de una matriz binaria.
- *
- * @param array $grid matriz 2D de la forma [[lat, lon, value], ...]
- * @return array lista de segmentos, cada segmento es un par de puntos [[lat, lon], [lat, lon]]
- */ 
-function marchingSquares(array $grid): array
-{
-    debug_print_backtrace(); die("deprecated " . __FUNCTION__ . " in " . __FILE__ . " at line " . __LINE__ . PHP_EOL);
-    $rows = count($grid);
-    if ($rows < 2) return [];
-
-    $cols = count($grid[0]);
-    if ($cols < 2) return [];
-
-    $segments = [];
-
-    for ($y = 0; $y < $rows - 1; $y++) {
-        for ($x = 0; $x < $cols - 1; $x++) {
-
-            // Esquinas celda 2x2
-            $tl = $grid[$y][$x];
-            $tr = $grid[$y][$x + 1];
-            $br = $grid[$y + 1][$x + 1];
-            $bl = $grid[$y + 1][$x];
-
-            $v0 = $tl[2] ? 1 : 0; // top-left
-            $v1 = $tr[2] ? 1 : 0; // top-right
-            $v2 = $br[2] ? 1 : 0; // bottom-right
-            $v3 = $bl[2] ? 1 : 0; // bottom-left
-
-            $state = ($v0 << 3) | ($v1 << 2) | ($v2 << 1) | $v3;
-
-            if ($state === 0 || $state === 15) {
-                continue;
-            }
-
-            // Midpoints edges
-            $top    = midpoint($tl, $tr);
-            $right  = midpoint($tr, $br);
-            $bottom = midpoint($bl, $br);
-            $left   = midpoint($tl, $bl);
-
-            switch ($state) {
-
-                case 1:   // 0001
-                case 14:  // 1110
-                    $segments[] = [$left, $bottom];
-                    break;
-
-                case 2:
-                case 13:
-                    $segments[] = [$bottom, $right];
-                    break;
-
-                case 3:
-                case 12:
-                    $segments[] = [$left, $right];
-                    break;
-
-                case 4:
-                case 11:
-                    $segments[] = [$top, $right];
-                    break;
-
-                case 5:
-                    $segments[] = [$top, $left];
-                    $segments[] = [$bottom, $right];
-                    break;
-
-                case 6:
-                case 9:
-                    $segments[] = [$top, $bottom];
-                    break;
-
-                case 7:
-                case 8:
-                    $segments[] = [$top, $left];
-                    break;
-
-                case 10:
-                    $segments[] = [$top, $right];
-                    $segments[] = [$left, $bottom];
-                    break;
-            }
-        }
-    }
-
-    return $segments;
-}
-
-/*
-    * Helper function para marchingSquares, calcula el punto medio entre dos puntos.
-    * @param array $a punto [lat, lon, value]
-    * @param array $b punto [lat, lon, value]
-    * @return array punto medio [lat, lon]
-    */  
-function midpoint(array $a, array $b): array
-{
-    debug_print_backtrace(); die("deprecated " . __FUNCTION__ . " in " . __FILE__ . " at line " . __LINE__ . PHP_EOL);
-    return [
-        ($a[0] + $b[0]) / 2, // lat
-        ($a[1] + $b[1]) / 2  // lon
-    ];
-}
-
-
-/**
- * Entrada:
- * $segments = [
- *   [
- *     ['lat'=>..., 'lon'=>...],
- *     ['lat'=>..., 'lon'=>...]
- *   ],
- *   ...
- * ];
- *
- * Salida:
- * [
- *   [ [p1], [p2], [p3], ..., [p1] ],   // polígono cerrado
- *   ...
- * ]
- */
-
-function buildPolygonsFromSegments(array $segments, int $precision = 8): array
-{
-    debug_print_backtrace(); die("deprecated " . __FUNCTION__ . " in " . __FILE__ . " at line " . __LINE__ . PHP_EOL);
-    $adj = [];
-
-    foreach ($segments as $seg) {
-        $a = $seg[0];
-        $b = $seg[1];
-
-        $ka = pointKey($a, $precision);
-        $kb = pointKey($b, $precision);
-
-        $adj[$ka]['point'] = $a;
-        $adj[$kb]['point'] = $b;
-
-        $adj[$ka]['neighbors'][] = $kb;
-        $adj[$kb]['neighbors'][] = $ka;
-    }
-
-    $visitedEdges = [];
-    $polygons = [];
-
-    foreach ($adj as $startKey => $node) {
-        foreach ($node['neighbors'] as $nextKey) {
-
-            $edgeId = edgeKey($startKey, $nextKey);
-
-            if (isset($visitedEdges[$edgeId])) {
-                continue;
-            }
-
-            $polygon = tracePolygon($adj, $startKey, $nextKey, $visitedEdges);
-
-            if (count($polygon) >= 4) {
-                $polygons[] = $polygon;
-            }
-        }
-    }
-
-    return $polygons;
-}
-
-function tracePolygon(array $adj, string $startKey, string $nextKey, array &$visitedEdges): array
-{
-    debug_print_backtrace(); die("deprecated " . __FUNCTION__ . " in " . __FILE__ . " at line " . __LINE__ . PHP_EOL);
-    $polygon = [];
-    $prev = $startKey;
-    $curr = $nextKey;
-
-    $polygon[] = $adj[$startKey]['point'];
-    $polygon[] = $adj[$nextKey]['point'];
-
-    $visitedEdges[edgeKey($startKey, $nextKey)] = true;
-
-    while (true) {
-
-        $neighbors = $adj[$curr]['neighbors'];
-
-        $candidate = null;
-
-        foreach ($neighbors as $n) {
-            if ($n !== $prev) {
-                $candidate = $n;
-                break;
-            }
-        }
-
-        if ($candidate === null) {
-            return [];
-        }
-
-        $eid = edgeKey($curr, $candidate);
-        $visitedEdges[$eid] = true;
-
-        if ($candidate === $startKey) {
-            $polygon[] = $adj[$startKey]['point'];
-            return $polygon;
-        }
-
-        $polygon[] = $adj[$candidate]['point'];
-
-        $prev = $curr;
-        $curr = $candidate;
-
-        if (count($polygon) > 100000) {
-            return [];
-        }
-    }
-}
-
-function pointKey(array $p, int $precision = 8): string
-{
-    debug_print_backtrace(); die("deprecated " . __FUNCTION__ . " in " . __FILE__ . " at line " . __LINE__ . PHP_EOL);
-    return round($p[0], $precision) . ',' . round($p[1], $precision);
-}
-
-function edgeKey(string $a, string $b): string
-{
-    debug_print_backtrace(); die("deprecated " . __FUNCTION__ . " in " . __FILE__ . " at line " . __LINE__ . PHP_EOL);
-    return strcmp($a, $b) < 0 ? "$a|$b" : "$b|$a";
 }

@@ -1,0 +1,11 @@
+[
+    {
+        "radar": "sesolles",
+        "fl": 10,
+        "geotiff": "sesolles_1000ft.tif",
+        "min_iou": 0.995,
+        "min_agreement": 0.998,
+        "max_shift_px": 0,
+        "note": "PREDICT export, 1000 ft, stereographic WGS84 618 m pixels. BERTA on 2026-11-30: agreement 0.9995, IoU 0.9986, shift (0, 0); the 6371 km sphere model (before P2) gave IoU 0.9931."
+    }
+]

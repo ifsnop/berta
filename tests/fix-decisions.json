@@ -1,0 +1,5 @@
+{
+    "Q3": "ConeOfSilence is the half-angle measured from the radar's vertical; 0° means no cone. Radius = height above radar × tan(angle).",
+    "Q1": "The screening points are PREDICT's minimum visible height profile, already processed: hidden terrain removed and replaced by straight sight-line segments, plus the sensor limits (minimum elevation ray, slant-range wall, sea cleaning). Source: SASSC-PREDICT-SRS-ALG-LOS 3.4.7, 3.6, 3.7, 4.1.1.3.1; checked on sesolles_EGM96_k.scr. No staircase floor is applied in BERTA (E4 not applicable, flag removed).",
+    "Q2": "Each azimuth is computed on a sphere of radius k * R_dir(radar latitude, azimuth), R_dir being the WGS84 radius of curvature in that direction; central angle * k * R_dir is the geodesic ground distance, and points lie on the WGS84 geodesic (Vincenty). The 250 NM range is slant. Source: SRS-ALG-LOS 3.2.2, 3.2.2.3, 3.6.5; checked on sesolles (slant to the range wall = 463000 m: spread 1823 m with 6371 km, 2.9 m RMS with k*R_dir and PREDICT's 2.9 deg range polygon). Heights are EGM96 = AMSL, the same reference as BERTA flight levels."
+}
