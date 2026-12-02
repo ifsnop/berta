@@ -53,9 +53,10 @@ $config = array(
     'max-range' => -1,
     'force' => false,
     'path' => array(
+        'resultados' => "." . DIRECTORY_SEPARATOR . "RESULTADOS" . DIRECTORY_SEPARATOR, // -O cambia este y los dos siguientes
         'resultados_mono' => "." . DIRECTORY_SEPARATOR . "RESULTADOS" . DIRECTORY_SEPARATOR . "MONO" . DIRECTORY_SEPARATOR,
-        'cache' => "." . DIRECTORY_SEPARATOR . "cache" . DIRECTORY_SEPARATOR,
         'resultados_multi' => "." . DIRECTORY_SEPARATOR . "RESULTADOS" . DIRECTORY_SEPARATOR . "MULTI" . DIRECTORY_SEPARATOR,
+        'cache' => "." . DIRECTORY_SEPARATOR . "cache" . DIRECTORY_SEPARATOR, // la caché no es salida: no cambia con -O
     ),
     'mode' => array('monoradar' => true, 'multiradar' => false, 'multiradar_unica' => false, 'list' => false), // monoradar, multiradar
     'disable-kmz' => false,
@@ -70,6 +71,20 @@ logger (" V> " . "Info memory_usage(" . convertBytes(memory_get_usage(false)) . 
 
 exit(0);
 
+/**
+ * Rutas de salida dentro de $directorio (-O): $directorio/MONO/ y $directorio/MULTI/, terminadas en separador.
+ * Una ruta relativa lo es al directorio actual, que heredan los procesos de -j.
+ */
+function rutasSalida(array $rutas, string $directorio): array
+{
+    $base = rtrim($directorio, "/\\");
+    $base = ("" === $base ? DIRECTORY_SEPARATOR : $base . DIRECTORY_SEPARATOR); // -O / es la raíz
+    $rutas['resultados'] = $base;
+    $rutas['resultados_mono'] = $base . "MONO" . DIRECTORY_SEPARATOR;
+    $rutas['resultados_multi'] = $base . "MULTI" . DIRECTORY_SEPARATOR;
+    return $rutas;
+}
+
 function printHelp()
 {
     print "-r radar_list            | --radar-list radar_list (lista entre comillas, si lista vacía coje todos los disponibles)" . PHP_EOL;
@@ -83,6 +98,7 @@ function printHelp()
     print "-s single|min,max,step   | --steps min,max,step (in FL) default (1,400,1) or calculate only single FL" . PHP_EOL;
     print "-c                       | --cone (activa cálculo del cono de silencio)" . PHP_EOL;
     print "-z                       | --disable-kmz (desactiva kmz y genera kml)" . PHP_EOL;
+    print "-O dir                   | --output-dir dir (directorio de salida, con MONO/ y MULTI/ dentro; por defecto ./RESULTADOS)" . PHP_EOL;
     print "-j N|auto                | --jobs N|auto (calcula N niveles de vuelo a la vez, en N procesos; auto según núcleos y memoria; por defecto 1)" . PHP_EOL;
     print "-h                       | --help" . PHP_EOL;
     return;
@@ -105,7 +121,8 @@ function programaPrincipal(array $config)
     $shortopts .= "z"; // desactiva kmz y genera kml
     $shortopts .= "k:"; // lee directamente un fichero de screening sin usar radar database
     $shortopts .= "j:"; // procesos en paralelo
-    $longopts = array("radar-list:", "max-range:", "monoradar", "multiradar", "unica", "force", "list", "radar-data:", "help", "steps:", "cone", "disable-kmz", "screening-file:", "jobs:", "trabajador:");
+    $shortopts .= "O:"; // directorio de salida
+    $longopts = array("radar-list:", "max-range:", "monoradar", "multiradar", "unica", "force", "list", "radar-data:", "help", "steps:", "cone", "disable-kmz", "screening-file:", "jobs:", "trabajador:", "output-dir:");
     $options = getopt($shortopts, $longopts);
     if (0 == count($options)) {
         printHelp();
@@ -224,6 +241,19 @@ function programaPrincipal(array $config)
                     logger(" E> -j necesita un número de procesos (1 o más) o auto");
                     exit(-1);
                 }
+                break;
+            case 'O':
+            case 'output-dir':
+                if (!is_string($value) || "" === trim($value)) {
+                    logger(" E> -O necesita un único directorio de salida");
+                    exit(-1);
+                }
+                if (file_exists($value) && !is_dir($value)) {
+                    logger(" E> La salida >{$value}< existe y no es un directorio");
+                    exit(-1);
+                }
+                $config['path'] = rutasSalida($config['path'], $value);
+                logger(" I> Directorio de salida >{$config['path']['resultados']}<");
                 break;
             case 'trabajador': // interna: este proceso es el k de N lanzados por -j
                 if (!is_string($value) || !preg_match('#^\d+/\d+$#', $value)) {

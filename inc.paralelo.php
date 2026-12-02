@@ -95,6 +95,7 @@ function argumentosTrabajador(array $config, int $min, int $max, int $paso, int 
     if ($config['force']) $args[] = '-f';
     if ($config['cone']) $args[] = '-c';
     if ($config['disable-kmz']) $args[] = '-z';
+    array_push($args, '-O', $config['path']['resultados']);
     $args[] = "--trabajador={$k}/{$n}";
     return $args;
 }

@@ -65,6 +65,7 @@ $ITEMS = [
     ['O5', 'Output/options', 'Dead code (functions never called, EtaEstimator)', 'deleted', 'check_O5', false],
     ['O6', 'Output/options', 'Radar data: .rdb pointing to a missing .scr (sesolles)', 'data, not code', 'check_O6', false],
     ['O7', 'Output/options', 'A level without coverage must not produce a KML (above or below the radar, or from an old cache)', 'Change 5c', 'check_O7', false],
+    ['O8', 'Output/options', 'Output directory fixed to ./RESULTADOS (-O DIR to choose it, also with -j)', 'rutasSalida()', 'check_O8', false],
     ['E3', 'Maths', 'Fragile polygon union (20 m overlap, rounding): wrong points below the radar (= S1)', 'Change 6D', 'check_E3', false],
     ['E4', 'Maths', 'Terrain-shadow floor (staircase): not applicable, the PREDICT screening already includes the shadow', 'Q1: staircase flag removed', 'check_E4', false],
     ['E5', 'Maths', 'Feet constant 1/3.2808 instead of 0.3048', 'Change 1', 'check_E5', false],
@@ -745,6 +746,33 @@ function check_O7(): array {
     if (crashed($r)) $bad[] = 'crash with an old [[]] cache';
     elseif (mono_kml($ws, 'zshort', 300) !== null) $bad[] = 'KML written from an old [[]] cache';
     return $bad ? res('OPEN', implode('; ', $bad)) : res('FIXED', 'no KML for levels without coverage (above, below, old [[]] cache)');
+}
+
+function check_O8(): array {
+    // -O con ruta relativa y con ruta absoluta (y -j 2): los mismos ficheros que en ./RESULTADOS, byte a byte, y sin
+    // crear ./RESULTADOS. Un -O que apunta a un fichero debe dar error.
+    $args = ['-1', '-2', '-r', 'barajas paracuellos1', '-s', '100,104,2', '-z'];
+    $ws = workspace('O8');
+    $r0 = berta($ws, $args);
+    $ref = []; foreach (files_under("$ws/RESULTADOS", '/./') as $f) $ref[substr($f, strlen("$ws/RESULTADOS/"))] = sha1_file($f);
+    rmtree("$ws/RESULTADOS");
+    if (crashed($r0) || !$ref) return res('ERROR', 'reference run produced no output');
+    $bad = [];
+    foreach (['salida/estudio' => [], "$ws/absoluta/" => ['-j', '2']] as $dir => $extra) {
+        $r = berta($ws, array_merge($args, ['-O', $dir], $extra));
+        $base = str_starts_with($dir, '/') ? rtrim($dir, '/') : "$ws/$dir";
+        $got = []; foreach (files_under($base, '/./') as $f) $got[substr($f, strlen("$base/"))] = sha1_file($f);
+        ksort($ref); ksort($got);
+        if (crashed($r) || $r[0] !== 0) $bad[] = "-O $dir: run failed (code {$r[0]})";
+        elseif ($got !== $ref) $bad[] = "-O $dir: " . count($got) . " files, expected the " . count($ref) . " of ./RESULTADOS";
+        if (file_exists("$ws/RESULTADOS")) { $bad[] = "-O $dir also wrote ./RESULTADOS"; rmtree("$ws/RESULTADOS"); }
+    }
+    touch("$ws/no-dir");
+    $rf = berta($ws, array_merge($args, ['-O', 'no-dir']));
+    if ($rf[0] === 0) $bad[] = '-O pointing to a file was accepted';
+    rmtree("$ws/salida"); rmtree("$ws/absoluta");
+    return $bad ? res('OPEN', implode('; ', $bad))
+        : res('FIXED', count($ref) . ' files written under -O (relative, and absolute with -j 2) identical to ./RESULTADOS, which is not created; -O to a file is rejected');
 }
 
 function check_E3(): array {
