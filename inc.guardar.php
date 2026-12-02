@@ -18,19 +18,24 @@ const BERTA_PERMISOS = 0775;
 
 /**
  * Utiliza uno o varios placemark dentro de una o varias folders y completa el formato kml
- * 
+ *
  * @param string $kml contenido a insertar en un kml completo
- * @param string $nivelVuelo nivel de vuelo en 100ft para añadir al nombre del kml
+ * @param string $nombre nombre del documento, el que muestra Google Earth en la lista (ver KML_nombre_documento)
+ * @param string $descripcion HTML con los datos completos del cálculo (ver KML_descripcion); sin fecha, para
+ *        que la misma entrada dé siempre el mismo fichero
  */
-function KML_generate_full_kml(string $kml, string $nivelVuelo = "") {
+function KML_generate_full_kml(string $kml, string $nombre, string $descripcion = "") {
 
-    if ( !empty($nivelVuelo) )
-        $nivelVuelo = "-" . $nivelVuelo;
+    // Snippet vacío: sin él, Google Earth copia las primeras líneas de la descripción bajo el nombre en la lista
+    $kmlDescripcion = ("" === $descripcion) ? "" :
+                          PHP_EOL . "  <Snippet maxLines=\"0\"></Snippet>" .
+                          PHP_EOL . "  <description><![CDATA[" . str_replace("]]>", "]]&gt;", $descripcion) . "]]></description>";
 
     $kmlHeader =                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" .
                           PHP_EOL . "<kml xmlns=\"http://www.opengis.net/kml/2.2\" xmlns:gx=\"http://www.google.com/kml/ext/2.2\" xmlns:kml=\"http://www.opengis.net/kml/2.2\" xmlns:atom=\"http://www.w3.org/2005/Atom\">" .
                           PHP_EOL . "<Document>" .
-                          PHP_EOL . "  <name>BERTA{$nivelVuelo}</name>" .
+                          PHP_EOL . "  <name>" . htmlspecialchars($nombre, ENT_XML1) . "</name>" .
+                          $kmlDescripcion .
                           PHP_EOL . KML_generate_styles();
   
     $kmlFooter =          "</Document>" .
@@ -158,6 +163,19 @@ function KML_formato_porcentaje(float $parte, float $total): string
 function KML_formato_nivel(int $fl): string
 {
     return "FL" . str_pad((string) $fl, 3, "0", STR_PAD_LEFT) . " (" . number_format($fl * 100.0 * BERTA_FEET_TO_METERS, 0, ',', '.') . " m)";
+}
+
+/**
+ * Nombre de un documento KML: lo que distingue el estudio primero y después el nivel y las opciones, unidos
+ * con " · " (por ejemplo "barajas · FL100 · cono"). Antes todos se llamaban "BERTA-<FL>" y, con muchos ficheros
+ * cargados en Google Earth, no se distinguían.
+ *
+ * @param string $radares radar (mono) o "Multi N radares: <conjunto>" (multi)
+ * @param string[] $etiquetas opciones del cálculo ("cono", "60 NM", "única")
+ */
+function KML_nombre_documento(string $radares, int $fl, array $etiquetas = array()): string
+{
+    return implode(" · ", array_merge(array($radares, "FL" . str_pad((string) $fl, 3, "0", STR_PAD_LEFT)), $etiquetas));
 }
 
 /**

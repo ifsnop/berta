@@ -85,6 +85,26 @@ function rutasSalida(array $rutas, string $directorio): array
     return $rutas;
 }
 
+/**
+ * Opciones del cálculo que cambian el resultado, para el nombre y la descripción del documento KML:
+ * etiqueta corta (en el nombre) => texto largo (en la descripción). Vacío si no hay ninguna.
+ */
+function etiquetasOpciones(array $config, bool $multi): array
+{
+    $etiquetas = array();
+    if ($config['cone']) {
+        $etiquetas['cono'] = "cono de silencio";
+    }
+    if (-1 != $config['max-range']) {
+        $alcance = rtrim(rtrim(number_format((float) $config['max-range'], 3, ',', ''), '0'), ',') . " NM";
+        $etiquetas[$alcance] = "alcance forzado a {$alcance}";
+    }
+    if ($multi && !empty($config['mode']['multiradar_unica'])) {
+        $etiquetas['única'] = "sólo la cobertura única (unión de todos los radares)";
+    }
+    return $etiquetas;
+}
+
 function printHelp()
 {
     print "-r radar_list            | --radar-list radar_list (lista entre comillas, si lista vacía coje todos los disponibles)" . PHP_EOL;
@@ -431,7 +451,17 @@ function programaPrincipal(array $config)
                 $coberturas[$sensor]['kml'] = KML_normalized2KML($coberturas[$sensor]['normalized'], 1, [$sensor], $fl,
                     "clampToGround", $descripcion);
 
-                $kml = KML_generate_full_kml($coberturas[$sensor]['kml'], $nivelVuelo);
+                $opciones = etiquetasOpciones($config, false);
+                $kml = KML_generate_full_kml(
+                    $coberturas[$sensor]['kml'],
+                    KML_nombre_documento($sensor, $fl, array_keys($opciones)),
+                    KML_descripcion(array(
+                        "Radar" => $sensor,
+                        "Nivel" => KML_formato_nivel($fl),
+                        "Cálculo" => "monoradar",
+                        "Opciones" => $opciones ? implode(", ", $opciones) : "ninguna",
+                    ))
+                );
                 foreach ($rutas as $val) { // GUARDAR_POR_NIVEL y GUARDAR_POR_RADAR o el que sea
                     crearCarpetaResultados($val);
                     KML_write($val . $sensor . "-FL", $nivelVuelo, $kml, $config['disable-kmz']);
@@ -482,7 +512,22 @@ function programaPrincipal(array $config)
                 $kml_leyenda = KML_leyenda_overlay();
                 $adjuntos[BERTA_LEYENDA_FICHERO] = KML_leyenda_png();
             }
-            $kml_global = KML_generate_full_kml($kml_leyenda . $kml_mono . $kml_multi, $nivelVuelo);
+            // el nombre del conjunto es el de su directorio (nombres cortos, con hash si dos conjuntos coinciden),
+            // para poder asociar cada KML cargado en Google Earth con su carpeta
+            $opciones = etiquetasOpciones($config, true);
+            $radaresUnicos = array_values(array_unique($config['sensores']));
+            sort($radaresUnicos);
+            $kml_global = KML_generate_full_kml(
+                $kml_leyenda . $kml_mono . $kml_multi,
+                KML_nombre_documento("Multi " . count($radaresUnicos) . " radares: " . basename(rtrim($directorioMulti, "/\\")),
+                    $fl, array_keys($opciones)),
+                KML_descripcion(array(
+                    "Radares" => implode(", ", $radaresUnicos),
+                    "Nivel" => KML_formato_nivel($fl),
+                    "Cálculo" => empty($config['mode']['multiradar_unica']) ? "multiradar" : "multiradar, sólo cobertura única",
+                    "Opciones" => $opciones ? implode(", ", $opciones) : "ninguna",
+                ))
+            );
             KML_write($directorioMulti, $nivelVuelo, $kml_global, $config['disable-kmz'], $adjuntos);
         }
     }
