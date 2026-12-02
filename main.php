@@ -288,17 +288,6 @@ function programaPrincipal(array $config)
         }
     }
 
-    //    if ( count($config['mode']) == 0 )
-    //	$config['mode']['monoradar'] = true;
-    /*
-    // default values, calculate everything
-    $modo = 'monoradar';
-    $calculosMode = array('unica' => false, 'parcial' => false, 'rascal' => true);
-    $radarTerrain = false; // para guardar el fichero de screening una vez leido
-    $rutaResultados = "." . DIRECTORY_SEPARATOR . "RESULTADOS" . DIRECTORY_SEPARATOR;
-    $poligono = false;
-    $altMode = altitudeModetoString($altitudeMode = 0);
-    */
     if (!class_exists('ZipArchive')) {
         logger(" I> La clase ZipArchive no está instalda, generación de KMZ desactivada");
         $config['disable-kmz'] = true;
