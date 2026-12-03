@@ -4,7 +4,7 @@ declare(strict_types=1);
 use Ifsnop\MartinezRueda as MR;
 
 /**
- * Mapa de altitud mínima de cobertura (--altitud-minima[=K]): un solo KML/KMZ donde cada punto se colorea por el
+ * Mapa de altitud mínima de cobertura (--min-altitude[=K]): un solo KML/KMZ donde cada punto se colorea por el
  * nivel más bajo del barrido (-s) en el que tiene cobertura. Es el equivalente vectorial de la tabla de "minimum
  * visible heights" de PREDICT. Se genera uno por radar (en MONO/<radar>/) y, con -2, uno por conjunto (en
  * MULTI/<conjunto>/) con la zona cubierta por al menos K radares (K = 1 por defecto).
@@ -109,13 +109,76 @@ function altitudMinimaGuardarNivel(string $trabajo, string $prefijo, int $fl, ?M
     }
 }
 
-/** Color KML "aabbggrr" de la rampa, de verde (t = 0, nivel más bajo) a amarillo y rojo (t = 1, el más alto). */
-function altitudMinimaColor(float $t): string
+/**
+ * Paletas de --palette para el mapa de altitud mínima, todas publicadas y de uso extendido. El primer color es el
+ * del nivel más bajo del barrido y el último el del más alto:
+ * - matplotlib (uniformes a la vista, legibles con daltonismo): viridis (por defecto), plasma, inferno, magma y
+ *   cividis, de claro a oscuro.
+ * - turbo (Google, 2019): arcoíris corregido, la que más tonos distingue; de azul oscuro a rojo oscuro.
+ * - thermal (cmocean, Thyng et al. 2016): escala de temperatura de oceanografía; de azul muy oscuro a amarillo.
+ * - rdylbu y spectral (ColorBrewer, Brewer): escalas de temperatura de los mapas meteorológicos; de azul (frío)
+ *   a rojo (cálido).
+ * - coolwarm (Moreland, 2009): de azul a rojo pasando por un gris claro.
+ * - cubehelix (Green, 2011): gira por todo el círculo de tonos; de claro a oscuro.
+ * Se interpolan entre sus puntos de control publicados (en viridis, inferno y magma sin el extremo negro);
+ * cubehelix usa su fórmula (sin negro ni blanco).
+ *
+ * Cada entrada: puntos de control "#rrggbb" del 0 al 1 y el tramo [desde, hasta] que se recorre del nivel más
+ * bajo al más alto (desde > hasta recorre la lista al revés).
+ */
+const BERTA_ALTMIN_PALETAS_DATOS = array(
+    'viridis' => array(array('#440154', '#482878', '#3e4989', '#31688e', '#26828e', '#1f9e89', '#35b779', '#6ece58', '#b5de2b', '#fde725'), 1.0, 0.15),
+    'plasma' => array(array('#0d0887', '#41049d', '#6a00a8', '#8f0da4', '#b12a90', '#cc4778', '#e16462', '#f2844b', '#fca636', '#fcce25', '#f0f921'), 1.0, 0.0),
+    'inferno' => array(array('#000004', '#1b0c41', '#4a0c6b', '#781c6d', '#a52c60', '#cf4446', '#ed6925', '#fb9b06', '#f7d13d', '#fcffa4'), 0.95, 0.2),
+    'magma' => array(array('#000004', '#140e36', '#3b0f70', '#641a80', '#8c2981', '#b73779', '#de4968', '#f7705c', '#fe9f6d', '#fecf92', '#fcfdbf'), 0.95, 0.15),
+    'cividis' => array(array('#00224e', '#123570', '#3b496c', '#575d6d', '#707173', '#8a8779', '#a69d75', '#c4b56c', '#e4cf5b', '#fee838'), 1.0, 0.0),
+    'turbo' => array(array('#30123b', '#4145ab', '#4675ed', '#39a2fc', '#1bcfd4', '#24eca6', '#61fc6c', '#a4fc3b', '#d1e834', '#f3c63a', '#fe9b2d', '#f36315', '#d93806', '#b11901', '#7a0402'), 0.0, 1.0),
+    'thermal' => array(array('#042333', '#2c3395', '#744992', '#b15f82', '#eb7655', '#fbb43d', '#e8fa5b'), 0.0, 1.0),
+    'rdylbu' => array(array('#a50026', '#d73027', '#f46d43', '#fdae61', '#fee090', '#ffffbf', '#e0f3f8', '#abd9e9', '#74add1', '#4575b4', '#313695'), 1.0, 0.0),
+    'spectral' => array(array('#9e0142', '#d53e4f', '#f46d43', '#fdae61', '#fee08b', '#ffffbf', '#e6f598', '#abdda4', '#66c2a5', '#3288bd', '#5e4fa2'), 1.0, 0.0),
+    'coolwarm' => array(array('#3b4cc0', '#6788ee', '#9abbff', '#c9d7f0', '#edd1c2', '#f7a889', '#e26952', '#b40426'), 0.0, 1.0),
+    'cubehelix' => null, // fórmula, ver cubehelix()
+);
+const BERTA_ALTMIN_PALETAS = array('viridis', 'plasma', 'inferno', 'magma', 'cividis', 'turbo', 'thermal', 'rdylbu', 'spectral', 'coolwarm', 'cubehelix');
+const BERTA_ALTMIN_PALETA_DEFECTO = 'viridis';
+
+/** [r, g, b] interpolado linealmente en una lista de colores "#rrggbb" repartidos de 0 a 1. */
+function interpolarColores(array $hex, float $x): array
+{
+    $n = count($hex) - 1;
+    $p = max(0.0, min(1.0, $x)) * $n;
+    $i = min($n - 1, (int) floor($p));
+    $f = $p - $i;
+    $a = sscanf($hex[$i], "#%02x%02x%02x");
+    $b = sscanf($hex[$i + 1], "#%02x%02x%02x");
+    return array_map(fn($k) => (int) round($a[$k] + ($b[$k] - $a[$k]) * $f), array(0, 1, 2));
+}
+
+/** [r, g, b] de cubehelix (Green 2011: inicio 0,5, rotación −1,5, tono 1, gamma 1) para la luminosidad $l. */
+function cubehelix(float $l): array
+{
+    $angulo = 2 * M_PI * (0.5 / 3 + 1 - 1.5 * $l);
+    $amplitud = $l * (1 - $l) / 2;
+    $c = cos($angulo);
+    $s = sin($angulo);
+    return array_map(fn($v) => (int) round(255 * max(0.0, min(1.0, $v))), array(
+        $l + $amplitud * (-0.14861 * $c + 1.78277 * $s),
+        $l + $amplitud * (-0.29227 * $c - 0.90649 * $s),
+        $l + $amplitud * (1.97294 * $c),
+    ));
+}
+
+/** Color KML "aabbggrr" de la paleta para t = 0 (nivel más bajo del barrido) a t = 1 (el más alto). */
+function altitudMinimaColor(float $t, string $paleta = BERTA_ALTMIN_PALETA_DEFECTO): string
 {
     $t = max(0.0, min(1.0, $t));
-    $r = (int) round(255 * min(1.0, 2 * $t));
-    $g = (int) round(255 * min(1.0, 2 * (1 - $t)));
-    return sprintf("a0%02x%02x%02x", 0, $g, $r);
+    if ('cubehelix' === $paleta) {
+        $rgb = cubehelix(0.85 - 0.65 * $t);
+    } else {
+        [$puntos, $desde, $hasta] = BERTA_ALTMIN_PALETAS_DATOS[$paleta] ?? BERTA_ALTMIN_PALETAS_DATOS[BERTA_ALTMIN_PALETA_DEFECTO];
+        $rgb = interpolarColores($puntos, $desde + ($hasta - $desde) * $t);
+    }
+    return sprintf("a0%02x%02x%02x", $rgb[2], $rgb[1], $rgb[0]);
 }
 
 /** Genera todos los mapas pedidos y borra los directorios de trabajo. */
@@ -137,7 +200,7 @@ function altitudMinimaMapa(array $config, array $mapa): void
     for ($f = $fl['min']; $f <= $fl['max']; $f += $fl['step']) {
         $niveles[] = $f;
     }
-    $color = fn(int $f): string => altitudMinimaColor(($fl['max'] == $fl['min']) ? 0.0 : ($f - $fl['min']) / ($fl['max'] - $fl['min']));
+    $color = fn(int $f): string => altitudMinimaColor(($fl['max'] == $fl['min']) ? 0.0 : ($f - $fl['min']) / ($fl['max'] - $fl['min']), $config['paleta']);
     $pad = fn(int $f): string => str_pad((string) $f, 3, "0", STR_PAD_LEFT);
 
     $acumulado = null;
@@ -200,6 +263,7 @@ function altitudMinimaMapa(array $config, array $mapa): void
             number_format($fl['max'] * 100.0 * BERTA_FEET_TO_METERS, 0, ',', '.') . " m)",
         "Bandas" => count($bandas) . " (FL{$pad(array_key_first($bandas))} a FL{$pad(array_key_last($bandas))})",
         "Área cubierta" => KML_formato_km2($total),
+        "Paleta" => $config['paleta'],
         "Opciones" => $opciones ? implode(", ", $opciones) : "ninguna",
     ));
 

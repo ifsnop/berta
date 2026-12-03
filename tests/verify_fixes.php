@@ -66,7 +66,7 @@ $ITEMS = [
     ['O6', 'Output/options', 'Radar data: .rdb pointing to a missing .scr (sesolles)', 'data, not code', 'check_O6', false],
     ['O7', 'Output/options', 'A level without coverage must not produce a KML (above or below the radar, or from an old cache)', 'Change 5c', 'check_O7', false],
     ['O8', 'Output/options', 'Output directory fixed to ./RESULTADOS (-O DIR to choose it, also with -j)', 'rutasSalida()', 'check_O8', false],
-    ['O9', 'Output/options', 'Minimum coverage altitude map (--altitud-minima): each point in the band of its lowest covered level, same with -j', 'inc.altitudMinima.php', 'check_O9', false],
+    ['O9', 'Output/options', 'Minimum coverage altitude map (--min-altitude): each point in the band of its lowest covered level, same with -j', 'inc.altitudMinima.php', 'check_O9', false],
     ['E3', 'Maths', 'Fragile polygon union (20 m overlap, rounding): wrong points below the radar (= S1)', 'Change 6D', 'check_E3', false],
     ['E4', 'Maths', 'Terrain-shadow floor (staircase): not applicable, the PREDICT screening already includes the shadow', 'Q1: staircase flag removed', 'check_E4', false],
     ['E5', 'Maths', 'Feet constant 1/3.2808 instead of 0.3048', 'Change 1', 'check_E5', false],
@@ -777,11 +777,11 @@ function check_O8(): array {
 }
 
 function check_O9(): array {
-    // Barrido de 3 radares con --altitud-minima, con -j 1 y -j 2: mismos ficheros. En puntos aleatorios, el nivel
+    // Barrido de 3 radares con --min-altitude, con -j 1 y -j 2: mismos ficheros. En puntos aleatorios, el nivel
     // mínimo de referencia sale sólo de los KML monoradar de cada nivel (el primero en el que algún radar cubre el
     // punto) y debe ser la banda del mapa del conjunto que contiene el punto; ningún punto en dos bandas.
     $sens = ['barajas', 'paracuellos1', 'valladolid'];
-    $args = ['-2', '-r', implode(' ', $sens), '-s', '10,400,30', '-z', '--altitud-minima'];
+    $args = ['-2', '-r', implode(' ', $sens), '-s', '10,400,30', '-z', '--min-altitude'];
     $ws = workspace('O9');
     $r1 = berta($ws, array_merge($args, ['-j', '1']));
     $sha = fn(string $d): array => array_map('sha1_file', array_combine(array_map(fn($f) => substr($f, strlen($d)), $l = files_under($d, '/./')), $l));

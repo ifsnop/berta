@@ -96,7 +96,7 @@ function argumentosTrabajador(array $config, int $min, int $max, int $paso, int 
     if ($config['cone']) $args[] = '-c';
     if ($config['disable-kmz']) $args[] = '-z';
     array_push($args, '-O', $config['path']['resultados']);
-    if ($config['altitud-minima'] >= 1) $args[] = "--altitud-minima={$config['altitud-minima']}";
+    if ($config['altitud-minima'] >= 1) $args[] = "--min-altitude={$config['altitud-minima']}";
     $args[] = "--trabajador={$k}/{$n}";
     return $args;
 }

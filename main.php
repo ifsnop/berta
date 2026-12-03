@@ -64,6 +64,7 @@ $config = array(
     'jobs' => 1, // procesos en paralelo (-j); 'auto' = según núcleos y memoria
     'trabajador' => null, // "k/N" cuando este proceso es uno de los de -j (opción interna --trabajador)
     'altitud-minima' => 0, // K >= 1: mapa de altitud mínima de cobertura con al menos K radares (0 = no se genera)
+    'paleta' => BERTA_ALTMIN_PALETA_DEFECTO, // colores del mapa de altitud mínima (--palette)
 );
 
 programaPrincipal($config);
@@ -121,7 +122,8 @@ function printHelp()
     print "-c                       | --cone (activa cálculo del cono de silencio)" . PHP_EOL;
     print "-z                       | --disable-kmz (desactiva kmz y genera kml)" . PHP_EOL;
     print "-O dir                   | --output-dir dir (directorio de salida, con MONO/ y MULTI/ dentro; por defecto ./RESULTADOS)" . PHP_EOL;
-    print "                         | --altitud-minima[=K] (con un barrido -s: mapa con el nivel más bajo con cobertura de cada punto, por radar y, con -2, por conjunto con al menos K radares; K = 1 por defecto)" . PHP_EOL;
+    print "                         | --min-altitude[=K] (con un barrido -s: mapa con el nivel más bajo con cobertura de cada punto, por radar y, con -2, por conjunto con al menos K radares; K = 1 por defecto)" . PHP_EOL;
+    print "                         | --palette=" . implode("|", BERTA_ALTMIN_PALETAS) . " (colores del mapa de altitud mínima, del nivel más bajo al más alto; por defecto " . BERTA_ALTMIN_PALETA_DEFECTO . ")" . PHP_EOL;
     print "-j N|auto                | --jobs N|auto (calcula N niveles de vuelo a la vez, en N procesos; auto según núcleos y memoria; por defecto 1)" . PHP_EOL;
     print "-h                       | --help" . PHP_EOL;
     return;
@@ -145,7 +147,7 @@ function programaPrincipal(array $config)
     $shortopts .= "k:"; // lee directamente un fichero de screening sin usar radar database
     $shortopts .= "j:"; // procesos en paralelo
     $shortopts .= "O:"; // directorio de salida
-    $longopts = array("radar-list:", "max-range:", "monoradar", "multiradar", "unica", "force", "list", "radar-data:", "help", "steps:", "cone", "disable-kmz", "screening-file:", "jobs:", "trabajador:", "output-dir:", "altitud-minima::");
+    $longopts = array("radar-list:", "max-range:", "monoradar", "multiradar", "unica", "force", "list", "radar-data:", "help", "steps:", "cone", "disable-kmz", "screening-file:", "jobs:", "trabajador:", "output-dir:", "min-altitude::", "palette:");
     $options = getopt($shortopts, $longopts);
     if (0 == count($options)) {
         printHelp();
@@ -278,15 +280,22 @@ function programaPrincipal(array $config)
                 $config['path'] = rutasSalida($config['path'], $value);
                 logger(" I> Directorio de salida >{$config['path']['resultados']}<");
                 break;
-            case 'altitud-minima':
-                if (false === $value) { // --altitud-minima sin valor
+            case 'min-altitude':
+                if (false === $value) { // --min-altitude sin valor
                     $config['altitud-minima'] = 1;
                 } elseif (is_string($value) && ctype_digit($value) && (int) $value >= 1) {
                     $config['altitud-minima'] = (int) $value;
                 } else {
-                    logger(" E> --altitud-minima admite un número de radares (1 o más): --altitud-minima=2");
+                    logger(" E> --min-altitude admite un número de radares (1 o más): --min-altitude=2");
                     exit(-1);
                 }
+                break;
+            case 'palette':
+                if (!is_string($value) || !in_array(strtolower($value), BERTA_ALTMIN_PALETAS, true)) {
+                    logger(" E> --palette admite: " . implode(", ", BERTA_ALTMIN_PALETAS));
+                    exit(-1);
+                }
+                $config['paleta'] = strtolower($value);
                 break;
             case 'trabajador': // interna: este proceso es el k de N lanzados por -j
                 if (!is_string($value) || !preg_match('#^\d+/\d+$#', $value)) {
@@ -349,9 +358,12 @@ function programaPrincipal(array $config)
     $niveles = numeroNiveles($config['fl']);
     // altitud mínima: necesita un barrido y empieza sin restos de una ejecución anterior. Sólo lo decide el proceso
     // principal: con -j cada proceso puede tener un único nivel y sólo guarda las coberturas de los suyos.
+    if (null === $config['trabajador'] && isset($options['palette']) && $config['altitud-minima'] < 1) {
+        logger(" N> --palette sólo afecta al mapa de altitud mínima (--min-altitude), se ignora");
+    }
     if (null === $config['trabajador'] && $config['altitud-minima'] >= 1) {
         if ($niveles < 2) {
-            logger(" N> --altitud-minima necesita un barrido de 2 niveles o más (-s min,max,paso), no se genera");
+            logger(" N> --min-altitude necesita un barrido de 2 niveles o más (-s min,max,paso), no se genera");
             $config['altitud-minima'] = 0;
         } else {
             altitudMinimaLimpiar(altitudMinimaMapas($config, $directorioMulti));
