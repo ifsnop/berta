@@ -108,6 +108,114 @@ function etiquetasOpciones(array $config, bool $multi): array
     return $etiquetas;
 }
 
+/**
+ * Revisa la línea de comandos con las mismas reglas que getopt(): opciones cortas agrupables ("-zc"), con valor
+ * pegado o en el argumento siguiente ("-s100", "-s 100"); largas con valor obligatorio ("--palette x" o
+ * "--palette=x") u opcional (sólo "--min-altitude=2"). Devuelve los problemas encontrados, uno por línea: opciones
+ * que no existen (con una sugerencia si se parecen a una que sí), opciones sin el valor que necesitan y
+ * argumentos sueltos, que BERTA no usa y que harían que getopt() dejase de leer las opciones siguientes.
+ *
+ * @param string[] $args argumentos sin el nombre del programa
+ * @return string[]
+ */
+function problemasArgumentos(array $args, string $shortopts, array $longopts): array
+{
+    $largas = array(); // nombre => '' (sin valor), ':' (obligatorio) u '::' (opcional)
+    foreach ($longopts as $opcion) {
+        $nombre = rtrim($opcion, ':');
+        $largas[$nombre] = substr($opcion, strlen($nombre));
+    }
+    $cortas = array();
+    for ($i = 0, $n = strlen($shortopts); $i < $n; $i++) {
+        $c = $shortopts[$i];
+        $tipo = '';
+        while ($i + 1 < $n && ':' === $shortopts[$i + 1]) {
+            $tipo .= ':';
+            $i++;
+        }
+        $cortas[$c] = $tipo;
+    }
+    $parecida = function (string $nombre) use ($largas): string {
+        $mejor = null;
+        $distancia = PHP_INT_MAX;
+        foreach (array_keys($largas) as $candidata) {
+            if ('trabajador' === $candidata) continue; // interna
+            $d = levenshtein($nombre, $candidata);
+            if ($d < $distancia) {
+                $distancia = $d;
+                $mejor = $candidata;
+            }
+        }
+        return (null !== $mejor && $distancia <= max(2, intdiv(strlen($nombre), 3))) ? " (¿quería decir --{$mejor}?)" : "";
+    };
+
+    $problemas = array();
+    $anterior = null; // opción larga anterior con valor opcional y sin "=", para explicar un valor suelto
+    $conValor = null; // última opción que tomó un valor ("r", "radar-list"...), para explicar los radares sin comillas
+    for ($i = 0, $n = count($args); $i < $n; $i++) {
+        $arg = (string) $args[$i];
+        if ('--' === $arg) {
+            foreach (array_slice($args, $i + 1) as $resto) {
+                $problemas[] = "Argumento no esperado: {$resto}";
+            }
+            break;
+        }
+        if (str_starts_with($arg, '--')) {
+            $partes = explode('=', substr($arg, 2), 2);
+            $nombre = $partes[0];
+            $anterior = null;
+            $conValor = (array_key_exists($nombre, $largas) && '' !== $largas[$nombre]) ? $nombre : null;
+            if (!array_key_exists($nombre, $largas)) {
+                $problemas[] = "La opción --{$nombre} no existe" . $parecida($nombre);
+            } elseif (':' === $largas[$nombre] && !isset($partes[1])) {
+                if ($i + 1 < $n) {
+                    $i++; // el valor va en el argumento siguiente
+                } else {
+                    $problemas[] = "La opción --{$nombre} necesita un valor";
+                }
+            } elseif ('' === $largas[$nombre] && isset($partes[1])) {
+                $problemas[] = "La opción --{$nombre} no admite valor ({$arg})";
+            } elseif ('::' === $largas[$nombre] && !isset($partes[1])) {
+                $anterior = $nombre;
+            }
+            continue;
+        }
+        if (strlen($arg) > 1 && '-' === $arg[0]) {
+            $anterior = null;
+            $conValor = null;
+            for ($j = 1, $m = strlen($arg); $j < $m; $j++) {
+                $c = $arg[$j];
+                if (!array_key_exists($c, $cortas)) {
+                    $problemas[] = "La opción -{$c} no existe" . (2 == $m ? "" : " (en {$arg})");
+                    continue;
+                }
+                if ('' !== $cortas[$c]) { // el resto del argumento, o el siguiente, es su valor
+                    $conValor = $c;
+                    if ($j + 1 >= $m && ':' === $cortas[$c]) {
+                        if ($i + 1 < $n) {
+                            $i++;
+                        } else {
+                            $problemas[] = "La opción -{$c} necesita un valor";
+                        }
+                    }
+                    break;
+                }
+            }
+            continue;
+        }
+        if (null !== $anterior) {
+            $pista = " (--{$anterior} lleva el valor pegado con '=': --{$anterior}={$arg})";
+        } elseif (in_array($conValor, array('r', 'radar-list'), true)) {
+            $pista = " (si es otro radar de -r, ponga la lista entre comillas: -r \"radar1 radar2\")"; // y siguen sueltos
+        } else {
+            $pista = "";
+        }
+        $problemas[] = "Argumento no esperado: {$arg}{$pista}";
+        $anterior = null;
+    }
+    return $problemas;
+}
+
 function printHelp()
 {
     print "-r radar_list            | --radar-list radar_list (lista entre comillas, si lista vacía coje todos los disponibles)" . PHP_EOL;
@@ -148,6 +256,16 @@ function programaPrincipal(array $config)
     $shortopts .= "j:"; // procesos en paralelo
     $shortopts .= "O:"; // directorio de salida
     $longopts = array("radar-list:", "max-range:", "monoradar", "multiradar", "unica", "force", "list", "radar-data:", "help", "steps:", "cone", "disable-kmz", "screening-file:", "jobs:", "trabajador:", "output-dir:", "min-altitude::", "palette:");
+    // getopt() ignora en silencio las opciones que no conoce y deja de leer en el primer argumento suelto (por
+    // ejemplo "-r barajas paracuellos1" sin comillas también descartaba todo lo que venía detrás): se revisa antes
+    $problemas = problemasArgumentos(array_slice($_SERVER['argv'] ?? array(), 1), $shortopts, $longopts);
+    if ($problemas) {
+        foreach ($problemas as $problema) {
+            logger(" E> {$problema}");
+        }
+        printHelp();
+        exit(-1);
+    }
     $options = getopt($shortopts, $longopts);
     if (0 == count($options)) {
         printHelp();

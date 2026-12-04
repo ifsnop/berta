@@ -67,6 +67,7 @@ $ITEMS = [
     ['O7', 'Output/options', 'A level without coverage must not produce a KML (above or below the radar, or from an old cache)', 'Change 5c', 'check_O7', false],
     ['O8', 'Output/options', 'Output directory fixed to ./RESULTADOS (-O DIR to choose it, also with -j)', 'rutasSalida()', 'check_O8', false],
     ['O9', 'Output/options', 'Minimum coverage altitude map (--min-altitude): each point in the band of its lowest covered level, same with -j', 'inc.altitudMinima.php', 'check_O9', false],
+    ['O10', 'Output/options', 'Unknown options and stray arguments were silently ignored (they must stop the run with an error and the help)', 'problemasArgumentos()', 'check_O10', false],
     ['E3', 'Maths', 'Fragile polygon union (20 m overlap, rounding): wrong points below the radar (= S1)', 'Change 6D', 'check_E3', false],
     ['E4', 'Maths', 'Terrain-shadow floor (staircase): not applicable, the PREDICT screening already includes the shadow', 'Q1: staircase flag removed', 'check_E4', false],
     ['E5', 'Maths', 'Feet constant 1/3.2808 instead of 0.3048', 'Change 1', 'check_E5', false],
@@ -813,6 +814,34 @@ function check_O9(): array {
     rmtree("$ws/R1"); rmtree("$ws/RESULTADOS");
     if ($bad || $dos) return res('OPEN', count($bad) . " of 4000 points in the wrong band, $dos in two bands; e.g. " . implode('; ', array_slice($bad, 0, 2)));
     return res('FIXED', count($bandas) . " bands; 4000 random points all in the band of their lowest covered level (from the per-level mono KMLs), none in two bands; -j 2 identical to -j 1, no work files left");
+}
+
+function check_O10(): array {
+    // Cada línea mala debe acabar con código distinto de 0, un E> que nombre el problema, la ayuda en stdout y sin
+    // calcular nada (sin RESULTADOS). Las buenas (con -l, que sólo lista radares) no deben dar error.
+    $ws = workspace('O10');
+    $malas = [
+        [['-r', 'barajas', '-s', '100', '--altitud-minima'], '--altitud-minima'],
+        [['-r', 'barajas', 'paracuellos1', '-s', '100'], 'paracuellos1'],
+        [['-x', '-r', 'barajas'], '-x'],
+        [['-r', 'barajas', '--palete=turbo'], '--palette'],
+        [['-r', 'barajas', '--palette'], '--palette'],
+    ];
+    $bad = [];
+    foreach ($malas as [$args, $esperado]) {
+        $r = berta($ws, $args);
+        $linea = implode(' ', $args);
+        if ($r[0] === 0) $bad[] = "accepted: $linea";
+        elseif (!preg_match('/E> .*' . preg_quote($esperado, '/') . '/', $r[2])) $bad[] = "no error naming $esperado: $linea";
+        elseif (!str_contains($r[1], '--radar-list')) $bad[] = "no help after the error: $linea";
+    }
+    if (file_exists("$ws/RESULTADOS")) $bad[] = 'a rejected command line still computed coverage';
+    foreach ([['-l'], ['-l', '-zc', '-s100', '-j2'], ['-l', '--palette', 'turbo', '--min-altitude=2'], ['-l', '--radar-list=barajas', '--steps', '10,20,5']] as $args) {
+        $r = berta($ws, $args);
+        if ($r[0] !== 0 || str_contains($r[2], 'E>')) $bad[] = 'valid line rejected: ' . implode(' ', $args);
+    }
+    return $bad ? res('OPEN', implode('; ', $bad))
+        : res('FIXED', count($malas) . ' bad command lines (unknown long/short option, stray radar, typo, missing value) stop with an error naming it and the help; 4 valid lines accepted');
 }
 
 function check_E3(): array {
