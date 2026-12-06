@@ -343,17 +343,65 @@ function KML_normalizePolygonsForKML(array $polygons): array
 
     $n = count($items);
 
-    // detectar contención directa: el contenedor de cada anillo es el más pequeño de los mayores que lo contiene
+    // detectar contención directa: el contenedor de cada anillo es el más pequeño de los mayores que lo contiene.
+    // Probar cada anillo contra todos los mayores es cuadrático: con los 91.760 anillos de solorzano a FL000 no
+    // terminaba (y con -j dejaba al coordinador esperando). Un contenedor de i tiene una caja envolvente que
+    // contiene la de i, y por eso está apuntado en la celda de la rejilla del primer vértice de i: sólo se
+    // prueban esos candidatos, del más pequeño al más grande, igual que antes.
+    $cajas = array();
+    foreach ($items as $i => $item) {
+        $lats = array_column($item['poly'], 0);
+        $lons = array_column($item['poly'], 1);
+        $cajas[$i] = array(min($lats), max($lats), min($lons), max($lons));
+    }
+    $lado = max(1, min(512, (int) floor(sqrt($n)))); // celdas por lado: como mucho n celdas en total
+    $latMin = $n ? min(array_column($cajas, 0)) : 0.0;
+    $lonMin = $n ? min(array_column($cajas, 2)) : 0.0;
+    $altoCelda = $n ? (max(array_column($cajas, 1)) - $latMin) / $lado : 0.0;
+    $anchoCelda = $n ? (max(array_column($cajas, 3)) - $lonMin) / $lado : 0.0;
+    $celda = function (float $v, float $min, float $tam) use ($lado): int {
+        return ($tam > 0.0) ? max(0, min($lado - 1, (int) (($v - $min) / $tam))) : 0;
+    };
+    $rejilla = array(); // "fila|columna" => índices de los anillos cuya caja la cubre, en orden creciente
+    foreach ($cajas as $i => [$aMin, $aMax, $oMin, $oMax]) {
+        $f1 = $celda($aMin, $latMin, $altoCelda); $f2 = $celda($aMax, $latMin, $altoCelda);
+        $c1 = $celda($oMin, $lonMin, $anchoCelda); $c2 = $celda($oMax, $lonMin, $anchoCelda);
+        for ($f = $f1; $f <= $f2; $f++) {
+            for ($c = $c1; $c <= $c2; $c++) {
+                $rejilla["{$f}|{$c}"][] = $i;
+            }
+        }
+    }
     for ($i = 0; $i < $n; $i++) {
-
-        for ($j = $i - 1; $j >= 0; $j--) {
-
-            if (anilloDentroDe($items[$i]['poly'], $items[$j]['poly'])) {
+        $p0 = $items[$i]['poly'][0];
+        $candidatos = $rejilla[$celda($p0[0], $latMin, $altoCelda) . '|' . $celda($p0[1], $lonMin, $anchoCelda)];
+        // primer candidato con índice >= i (búsqueda binaria): los anteriores son los mayores que i
+        $lo = 0; $hi = count($candidatos);
+        while ($lo < $hi) {
+            $mid = ($lo + $hi) >> 1;
+            if ($candidatos[$mid] < $i) $lo = $mid + 1; else $hi = $mid;
+        }
+        [$aMin, $aMax, $oMin, $oMax] = $cajas[$i];
+        for ($t = $lo - 1; $t >= 0; $t--) {
+            $j = $candidatos[$t];
+            $cj = $cajas[$j];
+            if ($aMin < $cj[0] || $aMax > $cj[1] || $oMin < $cj[2] || $oMax > $cj[3]) {
+                continue; // la caja de j no contiene la de i: j no puede contener a i
+            }
+            // en anillos grandes, un índice por bandas de latitud evita recorrer todos sus lados en cada prueba
+            if (count($items[$j]['poly']) > BERTA_ANILLO_INDEXADO_PUNTOS) {
+                $bandas[$j] ??= indiceBandasAnillo($items[$j]['poly']);
+                $dentro = anilloDentroDeIndexado($items[$i]['poly'], $items[$j]['poly'], $bandas[$j]);
+            } else {
+                $dentro = anilloDentroDe($items[$i]['poly'], $items[$j]['poly']);
+            }
+            if ($dentro) {
                 $items[$i]['parent'] = $j;
                 break;
             }
         }
     }
+    unset($bandas, $rejilla);
 
     // calcular profundidad
     for ($i = 0; $i < $n; $i++) {
@@ -481,6 +529,102 @@ function anilloDentroDe(array $a, array $b): bool
     }
     // degenerado: todos los vértices de $a sobre el borde de $b (anillos coincidentes); se decide con el primero
     return pointInPolygon($a[0][0], $a[0][1], $b, $n);
+}
+
+/** Anillos con más puntos que esto usan índice por bandas en KML_normalizePolygonsForKML(). */
+const BERTA_ANILLO_INDEXADO_PUNTOS = 64;
+/** Tolerancia en grados de puntoSobreBorde() (1e-10° ≈ 0,01 mm). */
+const BERTA_TOLERANCIA_BORDE = 1e-10;
+
+/**
+ * Índice de los lados de un anillo por bandas de latitud: cada lado se apunta en las bandas que cubre su
+ * intervalo de latitud (ampliado con la tolerancia de puntoSobreBorde()). Para un punto basta mirar los lados
+ * de su banda, porque sólo esos pueden cruzar su latitud o estar a menos de la tolerancia.
+ *
+ * @return array ['min' => latitud mínima, 'alto' => alto de banda, 'n' => número de bandas, 'bandas' => [b => [i...]]]
+ *               (i es el índice del vértice final del lado j -> i, con j = i - 1 y j = n - 1 para i = 0)
+ */
+function indiceBandasAnillo(array $poly): array
+{
+    $n = count($poly);
+    $lats = array_column($poly, 0);
+    $min = min($lats) - BERTA_TOLERANCIA_BORDE;
+    $max = max($lats) + BERTA_TOLERANCIA_BORDE;
+    $nb = max(1, $n);
+    $alto = ($max - $min) / $nb;
+    $bandas = array();
+    for ($i = 0, $j = $n - 1; $i < $n; $j = $i++) {
+        $y1 = min($poly[$i][0], $poly[$j][0]) - BERTA_TOLERANCIA_BORDE;
+        $y2 = max($poly[$i][0], $poly[$j][0]) + BERTA_TOLERANCIA_BORDE;
+        $b1 = max(0, min($nb - 1, (int) (($y1 - $min) / $alto)));
+        $b2 = max(0, min($nb - 1, (int) (($y2 - $min) / $alto)));
+        for ($b = $b1; $b <= $b2; $b++) {
+            $bandas[$b][] = $i;
+        }
+    }
+    return array('min' => $min, 'alto' => $alto, 'n' => $nb, 'bandas' => $bandas);
+}
+
+/**
+ * anilloDentroDe() con el índice de indiceBandasAnillo() de $b: mismo resultado (las mismas pruebas sobre los
+ * lados que pueden influir; la paridad de cruces y «sobre algún lado» no dependen del orden), sin recorrer todo $b.
+ */
+function anilloDentroDeIndexado(array $a, array $b, array $indice): bool
+{
+    $n = count($b);
+    foreach ($a as $p) {
+        $lados = puntoBandaAnillo($p[0], $indice);
+        if (!puntoSobreBordeLados($p, $b, $n, $lados)) {
+            return puntoEnPoligonoLados($p[0], $p[1], $b, $n, $lados);
+        }
+    }
+    $lados = puntoBandaAnillo($a[0][0], $indice);
+    return puntoEnPoligonoLados($a[0][0], $a[0][1], $b, $n, $lados);
+}
+
+/** Lados (índice del vértice final) de la banda de la latitud $y; vacío si queda fuera del anillo. */
+function puntoBandaAnillo(float $y, array $indice): array
+{
+    if ($y < $indice['min']) return array();
+    $banda = (int) (($y - $indice['min']) / $indice['alto']);
+    if ($banda >= $indice['n']) return array();
+    return $indice['bandas'][$banda] ?? array();
+}
+
+/** puntoSobreBorde() limitado a los lados $lados (índices del vértice final de cada lado). */
+function puntoSobreBordeLados(array $p, array $poly, int $n, array $lados, float $tol = BERTA_TOLERANCIA_BORDE): bool
+{
+    [$y, $x] = $p;
+    foreach ($lados as $i) {
+        $j = (0 === $i) ? $n - 1 : $i - 1;
+        [$y1, $x1] = $poly[$j];
+        [$y2, $x2] = $poly[$i];
+        if ($x < min($x1, $x2) - $tol || $x > max($x1, $x2) + $tol || $y < min($y1, $y2) - $tol || $y > max($y1, $y2) + $tol) {
+            continue;
+        }
+        $len = hypot($x2 - $x1, $y2 - $y1);
+        if (0.0 == $len) {
+            if (hypot($x - $x1, $y - $y1) <= $tol) return true;
+            continue;
+        }
+        if (abs(($x2 - $x1) * ($y - $y1) - ($y2 - $y1) * ($x - $x1)) / $len <= $tol) return true;
+    }
+    return false;
+}
+
+/** pointInPolygon() limitado a los lados $lados (índices del vértice final de cada lado). */
+function puntoEnPoligonoLados(float $y, float $x, array $poly, int $n, array $lados): bool
+{
+    $inside = false;
+    foreach ($lados as $i) {
+        $j = (0 === $i) ? $n - 1 : $i - 1;
+        $xi = $poly[$i][1]; $yi = $poly[$i][0];
+        $xj = $poly[$j][1]; $yj = $poly[$j][0];
+        if ((($yi > $y) != ($yj > $y)) && ($x < ($xj - $xi) * ($y - $yi) / (($yj - $yi)) + $xi)) {
+            $inside = !$inside;
+        }
+    }
+    return $inside;
 }
 
 /**

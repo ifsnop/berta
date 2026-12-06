@@ -305,13 +305,13 @@ function programaPrincipal(array $config)
             case 'r':
                 // var_dump($value);
                 if ("" != $value) {
-                    $i = 0;
-                    $config['sensores'] = explode(" ", trim($value));
-                    foreach ($config['sensores'] as $sensor) {
-                        if ("" == $sensor)
-                            continue;
-                        $config['sensores'][$i++] = strtolower($sensor);
+                    $sensores = array_map('strtolower', preg_split('/\s+/', trim($value), -1, PREG_SPLIT_NO_EMPTY));
+                    // un radar repetido se calcularía dos veces por nivel y contaría doble en la multiradar
+                    $repetidos = array_unique(array_diff_assoc($sensores, array_unique($sensores)));
+                    if ($repetidos) {
+                        logger(" N> Radares repetidos en -r, se usan una vez: " . implode(", ", $repetidos));
                     }
+                    $config['sensores'] = array_values(array_unique($sensores));
                 } // else coje la lista completa por defecto
                 logger(" I> Ejecutando con la siguiente selección de sensor(es) (" . implode(",", $config['sensores']) . ")");
                 break;

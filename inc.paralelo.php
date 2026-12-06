@@ -21,6 +21,8 @@ declare(strict_types=1);
 const BERTA_MARCA_NIVEL_TERMINADO = "BERTA-NIVEL-TERMINADO";
 /** Memoria aproximada de un proceso por cada radar (multiradar con 10 radares: unos 560 MB), para -j auto. */
 const BERTA_MEMORIA_POR_RADAR = 60 * 1024 * 1024;
+/** Segundos sin que termine ningún nivel antes de que el coordinador de -j diga a qué procesos espera (y cada cuánto). */
+const BERTA_AVISO_ESPERA_SEGUNDOS = 60.0;
 
 /** Número de niveles de vuelo de un barrido min,max,paso. */
 function numeroNiveles(array $fl): int
@@ -207,7 +209,8 @@ function ejecutarEnParalelo(array $config, string $script, int $n): int
             $duenoPipe[(int) $pipes[$d]] = array($k, $d);
         }
         $procesos[$k] = array('proc' => $proc, 'pipes' => array(1 => $pipes[1], 2 => $pipes[2]),
-            'buffer' => array(1 => '', 2 => ''), 'niveles' => $niveles, 'terminados' => array(), 'codigo' => null);
+            'buffer' => array(1 => '', 2 => ''), 'niveles' => $niveles, 'terminados' => array(), 'codigo' => null,
+            'ultimo' => '', 'ultimoCuando' => microtime(true), 'nivel' => null, 'sensor' => null);
         logger(" V> Proceso {$k}/{$n}: " . count($niveles) . " niveles (" . implode(' ', array_slice($cmd, 2)) . ")");
     }
 
@@ -225,16 +228,41 @@ function ejecutarEnParalelo(array $config, string $script, int $n): int
         foreach (array(SIGTERM, SIGINT, SIGHUP) as $senal) pcntl_signal($senal, $parar);
     }
 
-    $tratarLinea = function (int $k, int $d, string $linea) use (&$procesos, $progreso, $n): void {
+    $ultimoNivelTerminado = microtime(true); // para avisar de a quién se espera si pasa mucho rato sin avances
+    $tratarLinea = function (int $k, int $d, string $linea) use (&$procesos, &$ultimoNivelTerminado, $progreso, $n): void {
         if (1 == $d && preg_match('/^' . BERTA_MARCA_NIVEL_TERMINADO . ' (\d+)$/', $linea, $m)) {
             $procesos[$k]['terminados'][] = (int) $m[1];
+            $ultimoNivelTerminado = microtime(true);
             $progreso->terminado((int) $m[1]);
         } elseif (1 == $d) {
             fwrite(STDOUT, $linea . PHP_EOL);
         } else {
+            // qué está haciendo cada proceso, para el aviso de espera
+            $procesos[$k]['ultimo'] = $linea;
+            $procesos[$k]['ultimoCuando'] = microtime(true);
+            if (preg_match('/ V> Generando nivel de vuelo (\d+)00ft$/', $linea, $m)) {
+                $procesos[$k]['nivel'] = (int) $m[1];
+                $procesos[$k]['sensor'] = null;
+            } elseif (preg_match('/ V> Generando sensor (\S+)$/', $linea, $m)) {
+                $procesos[$k]['sensor'] = $m[1];
+            }
             fwrite(STDERR, etiquetarLinea($linea, "{$k}/{$n}") . PHP_EOL);
         }
     };
+    // una línea por proceso que sigue vivo: nivel, sensor y su último mensaje (un proceso colgado se ve aquí)
+    $avisarEspera = function () use (&$procesos, $n): void {
+        $ahora = microtime(true);
+        foreach ($procesos as $k => $p) {
+            if (null !== $p['codigo']) continue;
+            $pendientes = count(array_diff($p['niveles'], $p['terminados']));
+            $donde = (null === $p['nivel']) ? "arrancando" : "FL" . str_pad((string) $p['nivel'], 3, "0", STR_PAD_LEFT) .
+                (null === $p['sensor'] ? "" : ", sensor {$p['sensor']}");
+            $ultimo = trim(preg_replace('/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}/', '', $p['ultimo']));
+            logger(" I> Esperando al proceso {$k}/{$n} ({$pendientes} niveles pendientes): {$donde}; último mensaje hace " .
+                formatoDuracion($ahora - $p['ultimoCuando']) . ('' === $ultimo ? "" : ": «{$ultimo}»"));
+        }
+    };
+    $ultimoAviso = 0.0;
 
     $fallo = false;
     while (true) {
@@ -242,6 +270,11 @@ function ejecutarEnParalelo(array $config, string $script, int $n): int
         foreach ($procesos as $p) foreach ($p['pipes'] as $pipe) $abiertos[] = $pipe;
         if (0 == count($abiertos)) {
             break;
+        }
+        $ahora = microtime(true);
+        if ($ahora - max($ultimoNivelTerminado, $ultimoAviso) >= BERTA_AVISO_ESPERA_SEGUNDOS) {
+            $avisarEspera();
+            $ultimoAviso = $ahora;
         }
         $escritura = $excepcion = null;
         if (false === @stream_select($abiertos, $escritura, $excepcion, 1)) {
@@ -266,6 +299,9 @@ function ejecutarEnParalelo(array $config, string $script, int $n): int
                 unset($procesos[$k]['pipes'][$d]);
                 if (0 == count($procesos[$k]['pipes'])) {
                     $procesos[$k]['codigo'] = proc_close($procesos[$k]['proc']);
+                    if (0 === $procesos[$k]['codigo']) {
+                        logger(" V> Proceso {$k}/{$n} terminado (" . count($procesos[$k]['terminados']) . " niveles)");
+                    }
                     if (0 !== $procesos[$k]['codigo'] && !$fallo) {
                         $fallo = true;
                         logger(" E> El proceso {$k}/{$n} ha terminado con error (código {$procesos[$k]['codigo']}), se paran los demás");
