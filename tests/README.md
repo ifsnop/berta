@@ -33,9 +33,17 @@ php tests/predict_geotiff_compare.php --tif X.tif --kml Y.kml [--lat L --lon L] 
 
 - `predict/cases.json`: un caso por imagen, con el radar, el nivel (`fl`), el GeoTIFF y los umbrales
   (`min_iou`, `min_agreement`, `max_shift_px`). `note` recoge de dónde sale la imagen y el resultado al añadirla.
-- `predict/*.tif`: las referencias. Ahora: sesolles a 1.000 ft (FL010), con coincidencia 99,95 %, IoU 99,86 %
-  y desplazamiento (0, 0). El modelo de la Tierra anterior a P2 (esfera de 6.371 km) da IoU 99,2–99,3 %, por
-  debajo del umbral.
+- `predict/*.tif*`: las referencias.
+  - sesolles a 1.000 ft (FL010), con coincidencia 99,95 %, IoU 99,86 % y desplazamiento (0, 0). El modelo de
+    la Tierra anterior a P2 (esfera de 6.371 km) da IoU 99,2–99,3 %, por debajo del umbral.
+  - aspontes a 0 ft (FL000), con coincidencia 99,01 %, IoU 95,07 % y desplazamiento (0, 0). Tiene umbrales
+    propios (IoU 0,948, coincidencia 0,989) porque PREDICT llega más lejos en el borde del mar (ver abajo).
+    Detecta el fallo de los cruces a nivel del mar: con él, las líneas radiales sin cobertura daban IoU 93,04 %
+    y coincidencia 98,60 %.
+  - aspontes a 3 ft y a 5 ft, con IoU 97,42 % y 96,99 % y desplazamiento (0, 0). Umbrales: IoU 0,972 y 0,967,
+    coincidencia 0,994 y 0,993. No son niveles enteros, y `main.php -s` sólo admite múltiplos de 100 ft. Por eso
+    el caso lleva `height_ft` y BERTA se calcula con `predict/berta_altura.php`, que llama a `calculosFL()` del
+    código que se prueba (también con `--root`).
 - Formatos admitidos: RGB de 8 bits, en teselas o franjas, sin compresión o con deflate; proyección estereográfica
   (la de PREDICT) o geográficas, sobre WGS84.
 - Cada píxel se clasifica por su matiz: cobertura si R − G > 5 (el morado de PREDICT), sin cobertura si
@@ -47,9 +55,47 @@ php tests/predict_geotiff_compare.php --tif X.tif --kml Y.kml [--lat L --lon L] 
 **Añadir un caso:**
 1. Exporta desde PREDICT la cobertura del sensor a un nivel como GeoTIFF y cópiala en `tests/predict/`.
 2. Añade su entrada en `cases.json`; los umbrales por defecto son IoU 0,995, coincidencia 0,998 y
-   desplazamiento 0.
+   desplazamiento 0. Para una altura que no sea un nivel entero, añade `height_ft` (en pies).
 3. Ejecuta `php tests/predict_geotiff_compare.php`. Si pasa, anota el resultado en `note`. Si no, revisa antes
    la clasificación de colores y la alineación con `--tif/--kml`.
+
+**aspontes a 0, 3 y 5 ft: PREDICT llega más lejos en el borde del mar, como si el blanco estuviera unos 0,9 m
+más alto (sin explicar).**
+Casi toda la diferencia que queda está en el borde exterior, sobre el mar, entre 100 y 140 km del radar. BERTA
+casi no cubre nada fuera de lo que cubre PREDICT (34–78 píxeles).
+
+- A 0 ft, BERTA termina donde termina el screening de PREDICT (`spain.tsk/radar_data.rbk/aspontes_EGM96_k.scr`):
+  en el último nodo del mar con altura 0. Después, el perfil salta al muro (unos 7.100 m a 462 km). Por el oeste
+  ese nodo está a 114,1–115,4 km, el horizonte radioeléctrico de un radar a 770 m (744,28 de terreno y 25,96 de
+  torre) con k = 4/3: √(2·k·R_dir·h) ≈ 114,5 km a 270°.
+- Borde de cada cobertura en algunos acimuts (PREDICT / BERTA a la altura nominal, exceso):
+
+  | Acimut | 0 ft | 3 ft (0,91 m) | 5 ft (1,52 m) |
+  |---|---|---|---|
+  | 260° | 118,5 / 114,1 (+4,4 km) | 120,1 / 118,2 (+1,9 km) | 121,3 / 119,4 (+1,9 km) |
+  | 270° | 118,3 / 114,6 (+3,7 km) | 119,9 / 118,3 (+1,6 km) | 121,1 / 119,6 (+1,5 km) |
+  | 290° | 118,2 / 115,2 (+3,0 km) | 119,9 / 118,5 (+1,4 km) | 121,2 / 119,9 (+1,3 km) |
+  | 0° | 122,2 / 120,9 (+1,3 km) | 123,1 / 122,2 (+0,9 km) | 124,3 / 123,1 (+1,2 km) |
+  | 45° | 118,6 / 115,3 (+3,3 km) | 120,3 / 119,2 (+1,1 km) | 121,9 / 120,3 (+1,6 km) |
+
+- Medido en kilómetros, el exceso no es constante: a 0 ft es mayor, porque más allá del horizonte la altura
+  visible crece como Δd²/(2·k·R). Medido como altura de blanco, sí lo es: a 270°, +3,7 km a 0 ft equivalen a
+  0,8 m, +1,6 km a 3 ft a 0,9 m y +1,5 km a 5 ft a 1,0 m. El ajuste global da lo mismo: BERTA coincide con cada
+  captura con IoU ≈ 0,994 si se calcula a unos 0,8 m (0 ft), 1,7 m (3 ft) y 2,65 m (5 ft). Esto se midió en
+  pasos de 0,2 m sobre el nivel del mar.
+- Hipótesis descartadas:
+  - Un radar más alto: alargaría el borde unos 74 m por cada metro, igual a cualquier altura, y no explica que
+    a 0 ft sean 3,7 km y a 3 ft 1,6 km.
+  - Otro factor k: escalaría todas las distancias por igual (el cociente PREDICT/BERTA es 1,032 a 0 ft y 1,013
+    a 3 ft).
+  - Celdas de tamaño fijo en la exportación: darían un exceso constante en kilómetros, no en metros.
+  - Una mezcla de alturas elipsoidales y EGM96: supondría unos 50 m.
+- No hay ningún error de BERTA que lo explique: el perfil se usa tal como lo da PREDICT. La especificación
+  (`docs/SASSC-PREDICT-SRS-ALG-LOS.md`, `docs/SASSC-PREDICT-SSDD.md`) no menciona un margen así; las
+  resoluciones verticales de PREDICT son de 10 ft o más. Queda por confirmar con PREDICT.
+- Hasta entonces se acepta esta diferencia: los umbrales de los casos la dejan pasar, pero no las líneas
+  radiales de 0 ft. Para ver cada discrepancia: `php tests/predict_geotiff_compare.php --tif
+  tests/predict/aspontes_0ft.tiff --kml <aspontes-FL000.kml> --lat 43.512061 --lon -7.822283`.
 
 ## 3. Implementación de referencia: `prototype/`
 

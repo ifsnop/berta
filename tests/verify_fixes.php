@@ -1028,14 +1028,20 @@ function check_R1(): array {
     require_once __DIR__ . '/predict_geotiff_compare.php';
     $ok = []; $bad = [];
     foreach (gt_cases() as $case) {
-        $ws = workspace('R1-' . $case['radar'] . '-' . $case['fl']);
-        $r = berta($ws, ['-r', $case['radar'], '-s', (string) $case['fl'], '-z', '-f']);
-        $kml = mono_kml($ws, $case['radar'], (int) $case['fl']);
-        if (crashed($r) || $kml === null) { $bad[] = sprintf('%s FL%03d: BERTA produced no KML', $case['radar'], $case['fl']); continue; }
-        $tmp = "$ws/r1.kml"; file_put_contents($tmp, $kml);
+        $label = gt_case_label($case);
+        $ws = workspace('R1-' . $case['radar'] . '-' . str_replace(' ', '', $label));
+        $tmp = "$ws/r1.kml";
+        if (isset($case['height_ft'])) { // altura que no es un nivel entero: calculosFL() directamente
+            if (!gt_berta_kml_altura($ROOT, $case['radar'], (float) $case['height_ft'], $tmp)) { $bad[] = "{$case['radar']} {$label}: BERTA produced no KML"; continue; }
+        } else {
+            $r = berta($ws, ['-r', $case['radar'], '-s', (string) $case['fl'], '-z', '-f']);
+            $kml = mono_kml($ws, $case['radar'], (int) $case['fl']);
+            if (crashed($r) || $kml === null) { $bad[] = "{$case['radar']} {$label}: BERTA produced no KML"; continue; }
+            file_put_contents($tmp, $kml);
+        }
         $m = gt_compare_files(__DIR__ . '/predict/' . $case['geotiff'], $tmp, gt_radar_position($ROOT, $case['radar']), $case);
         $f = gt_failures($m, $case);
-        $line = sprintf('%s FL%03d IoU %.4f, agreement %.4f, shift (%d, %d)', $case['radar'], $case['fl'], $m['iou'], $m['agreement'], $m['best_shift'][0], $m['best_shift'][1]);
+        $line = sprintf('%s %s IoU %.4f, agreement %.4f, shift (%d, %d)', $case['radar'], $label, $m['iou'], $m['agreement'], $m['best_shift'][0], $m['best_shift'][1]);
         if ($f) $bad[] = $line . ' -- ' . implode('; ', $f); else $ok[] = $line;
     }
     return $bad ? res('OPEN', implode(' | ', $bad)) : res('FIXED', count($ok) . ' PREDICT reference(s) matched: ' . implode(' | ', $ok));

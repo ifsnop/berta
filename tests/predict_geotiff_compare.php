@@ -9,6 +9,8 @@
  * Uso:
  *   php tests/predict_geotiff_compare.php                     todos los casos de tests/predict/cases.json
  *   php tests/predict_geotiff_compare.php --tif X --kml Y     un par concreto (radar en --lat/--lon, opcional)
+ * Un caso con "height_ft" (altura en pies que no es un nivel entero, p. ej. 3 ft) se calcula con
+ * tests/predict/berta_altura.php en vez de con main.php -s, que sólo admite niveles enteros.
  *   opciones: --root=DIR (código de BERTA a probar)  --tmp=DIR  --keep
  * Sale con código 1 si algún caso no alcanza sus umbrales.
  *
@@ -330,6 +332,25 @@ function gt_cases(): array
     return $c;
 }
 
+/**
+ * Cobertura de BERTA a una altura en pies que no es un nivel de vuelo entero (casos con "height_ft"), con el
+ * código de $root: ver tests/predict/berta_altura.php. Devuelve false si no la produce.
+ */
+function gt_berta_kml_altura(string $root, string $radar, float $pies, string $kml): bool
+{
+    $cmd = 'BERTA_WORK=' . escapeshellarg($root) . ' ' . escapeshellarg(PHP_BINARY) . ' ' .
+        escapeshellarg(__DIR__ . '/predict/berta_altura.php') . ' ' . escapeshellarg($radar) . ' ' .
+        escapeshellarg((string) $pies) . ' ' . escapeshellarg($kml) . ' 2>/dev/null';
+    exec($cmd, $out, $rc);
+    return 0 === $rc && is_file($kml);
+}
+
+/** Nombre del caso: «FL010» o, con height_ft, «3 ft». */
+function gt_case_label(array $case): string
+{
+    return isset($case['height_ft']) ? "{$case['height_ft']} ft" : sprintf('FL%03d', $case['fl']);
+}
+
 /** Posición del radar (grados) desde su .rdb. */
 function gt_radar_position(string $root, string $radar): ?array
 {
@@ -358,20 +379,26 @@ if (PHP_SAPI === 'cli' && isset($_SERVER['SCRIPT_FILENAME']) && realpath($_SERVE
     $tmp = $o['tmp'] ?? __DIR__ . '/.tmp/predict';
     $fail = 0;
     foreach (gt_cases() as $case) {
-        $ws = "$tmp/{$case['radar']}-FL{$case['fl']}";
+        $label = gt_case_label($case);
+        $ws = "$tmp/{$case['radar']}-" . str_replace(' ', '', $label);
         if (is_dir($ws)) exec('rm -rf ' . escapeshellarg($ws));
         mkdir($ws, 0775, true);
-        foreach (scandir($root) as $f) {
-            if (in_array($f, ['.', '..', '.git', 'cache', 'RESULTADOS', 'resultados', 'tests', 'docs'], true)) continue;
-            symlink("$root/$f", "$ws/$f");
+        if (isset($case['height_ft'])) { // altura que no es un nivel entero: calculosFL() directamente
+            $kml = "$ws/berta.kml";
+            $rc = gt_berta_kml_altura($root, $case['radar'], (float) $case['height_ft'], $kml) ? 0 : 1;
+        } else {
+            foreach (scandir($root) as $f) {
+                if (in_array($f, ['.', '..', '.git', 'cache', 'RESULTADOS', 'resultados', 'tests', 'docs'], true)) continue;
+                symlink("$root/$f", "$ws/$f");
+            }
+            $cmd = escapeshellarg(PHP_BINARY) . ' main.php -r ' . escapeshellarg($case['radar']) . ' -s ' . (int) $case['fl'] . ' -z -f';
+            exec('cd ' . escapeshellarg($ws) . " && $cmd 2>&1", $out, $rc);
+            $kml = sprintf('%s/RESULTADOS/MONO/%03d/%s-FL%03d.kml', $ws, $case['fl'], $case['radar'], $case['fl']);
         }
-        $cmd = escapeshellarg(PHP_BINARY) . ' main.php -r ' . escapeshellarg($case['radar']) . ' -s ' . (int) $case['fl'] . ' -z -f';
-        exec('cd ' . escapeshellarg($ws) . " && $cmd 2>&1", $out, $rc);
-        $kml = sprintf('%s/RESULTADOS/MONO/%03d/%s-FL%03d.kml', $ws, $case['fl'], $case['radar'], $case['fl']);
-        if ($rc !== 0 || !is_file($kml)) { printf("FAIL %s FL%03d: BERTA did not produce %s\n", $case['radar'], $case['fl'], $kml); $fail++; continue; }
+        if ($rc !== 0 || !is_file($kml)) { printf("FAIL %s %s: BERTA did not produce %s\n", $case['radar'], $label, $kml); $fail++; continue; }
         $m = gt_compare_files(__DIR__ . '/predict/' . $case['geotiff'], $kml, gt_radar_position($root, $case['radar']), $case);
         $f = gt_failures($m, $case);
-        printf("%s %s FL%03d vs %s: %s%s\n", $f ? 'FAIL' : 'ok  ', $case['radar'], $case['fl'], $case['geotiff'], gt_summary($m), $f ? ' -- ' . implode('; ', $f) : '');
+        printf("%s %s %s vs %s: %s%s\n", $f ? 'FAIL' : 'ok  ', $case['radar'], $label, $case['geotiff'], gt_summary($m), $f ? ' -- ' . implode('; ', $f) : '');
         if ($f) $fail++;
         if (!isset($o['keep'])) exec('rm -rf ' . escapeshellarg($ws));
     }

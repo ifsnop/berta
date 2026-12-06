@@ -335,9 +335,12 @@ function cruces_segmento(float $x1, float $y1, float $x2, float $y2, float $f1, 
         $q = -0.5 * ($B + ($B >= 0 ? $s : -$s)); // fórmula estable
         $t1 = $q / $A;
         $t2 = (0.0 != $q) ? $C / $q : $t1;
-        $e1 = ($t1 < 0) ? -$t1 : (($t1 > 1) ? $t1 - 1 : 0.0);
-        $e2 = ($t2 < 0) ? -$t2 : (($t2 > 1) ? $t2 - 1 : 0.0);
-        $ts[] = max(0.0, min(1.0, ($e1 <= $e2) ? $t1 : $t2));
+        // f(t) es una parábola convexa (A > 0), negativa sólo entre sus dos raíces: si el segmento entra en el
+        // círculo (f1 >= 0 > f2) el cruce es la raíz menor, y si sale (f1 < 0 <= f2), la mayor. Antes se elegía
+        // la raíz más cercana a [0,1], y con los dos extremos sobre la circunferencia (nodos del mar a FL000,
+        // con r² − W² = ±1 ulp) las dos caían dentro y a veces ganaba la otra: el tramo entero quedaba sin
+        // cobertura en su acimut (líneas radiales frente a PREDICT en aspontes FL000).
+        $ts[] = max(0.0, min(1.0, ($f1 >= 0) ? min($t1, $t2) : max($t1, $t2)));
     } elseif ($f1 >= 0) {
         // los dos extremos fuera: dos cruces si el segmento entra en el círculo
         $tv = -$B / (2 * $A);
