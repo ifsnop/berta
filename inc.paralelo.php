@@ -96,6 +96,7 @@ function argumentosTrabajador(array $config, int $min, int $max, int $paso, int 
     if (-1 != $config['max-range']) array_push($args, '-m', (string) $config['max-range']);
     if ($config['force']) $args[] = '-f';
     if ($config['cone']) $args[] = '-c';
+    if ($config['geopotencial']) $args[] = '--geopotential';
     if ($config['disable-kmz']) $args[] = '-z';
     array_push($args, '-O', $config['path']['resultados']);
     if ($config['altitud-minima'] >= 1) $args[] = "--min-altitude={$config['altitud-minima']}";

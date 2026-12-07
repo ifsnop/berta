@@ -92,7 +92,6 @@ function multicobertura(array &$coberturas, int $fl, array $calculoMode, int $al
 	$mr_polygons = $ret['mr_polygons'];
 	logger(" D> Polígonos de sensores cacheados: " . implode(',', (array_keys($mr_polygons))));
 
-	$flm = round($fl * 100.0 * BERTA_FEET_TO_METERS, 2);
     $flWithPad = str_pad((string) $fl, 3, "0", STR_PAD_LEFT);
     $radarWithFl = implode(',', $sensores) . "-" . $flWithPad;
 

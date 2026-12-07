@@ -162,7 +162,7 @@ function KML_formato_porcentaje(float $parte, float $total): string
 /** "FL100 (3.048 m)" */
 function KML_formato_nivel(int $fl): string
 {
-    return "FL" . str_pad((string) $fl, 3, "0", STR_PAD_LEFT) . " (" . number_format($fl * 100.0 * BERTA_FEET_TO_METERS, 0, ',', '.') . " m)";
+    return "FL" . str_pad((string) $fl, 3, "0", STR_PAD_LEFT) . " (" . number_format(alturaNivelMetros((float) $fl), 0, ',', '.') . " m)";
 }
 
 /**
@@ -227,7 +227,7 @@ function KML_normalized2KML(array $multi_polygons, int $coverageLevel, array $se
     string $descripcion = "", string $estilo = "", bool $visible = false, ?string $nombre = null)
 {
     KML_check_coverage_levels($coverageLevel);
-    $flm = round($fl * 100.0 * BERTA_FEET_TO_METERS, 2);
+    $flm = round(alturaNivelMetros((float) $fl), 2);
     $flWithPad = str_pad((string) $fl, 3, "0", STR_PAD_LEFT);
     $radarWithFl = $nombre ?? (implode(',', $sensors) . "-" . $flWithPad);
     $estilo = ("" === $estilo) ? "transparentPoly-{$coverageLevel}" : $estilo;

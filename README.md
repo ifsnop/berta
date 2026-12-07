@@ -55,6 +55,24 @@ php main.php -2 -r "barajas paracuellos1 valladolid" -s 10,400,10 --min-altitude
 
 The sheet is generated with `php tests/measurements/palette_sheet.php`.
 
+## Geopotential Flight Levels (experimental)
+
+By default BERTA computes FL*n* at *n* · 100 ft · 0.3048 m above mean sea level. A flight level is really a
+geopotential height. PREDICT converts it to geometric height with h = r·H / (r − H), r = 6,356,766 m, and
+`--geopotential` makes BERTA do the same (standard QNH):
+
+```
+php main.php -r aspontes -s 100,400,10 --geopotential -O RESULTADOS-geo
+```
+
+* FL100 is computed at 3,049.5 m instead of 3,048 m, and FL400 at 12,215.4 m instead of 12,192 m. The KML
+  altitudes and labels use the same height, and the document name says `geopotencial`.
+* The difference is centimetres below FL050 and grows to 23 m at FL400. It only moves edges set by the radio
+  horizon or by terrain shadows (about +55 m at FL100 for aspontes).
+* It has its own cache (`<radar>-FL<nnn>-geo.json`) and also works with `-j`. Results go to the usual
+  directories, so use `-O` to keep them apart from a default run.
+* Details: [docs/flight-levels-geopotential-height.md](docs/flight-levels-geopotential-height.md).
+
 ## Use Cases
 
 BERTA is intended for engineers involved in the design and assessment of Air Traffic Management (ATM) surveillance systems, including:

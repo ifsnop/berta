@@ -68,6 +68,7 @@ $ITEMS = [
     ['O8', 'Output/options', 'Output directory fixed to ./RESULTADOS (-O DIR to choose it, also with -j)', 'rutasSalida()', 'check_O8', false],
     ['O9', 'Output/options', 'Minimum coverage altitude map (--min-altitude): each point in the band of its lowest covered level, same with -j', 'inc.altitudMinima.php', 'check_O9', false],
     ['O10', 'Output/options', 'Unknown options and stray arguments were silently ignored (they must stop the run with an error and the help)', 'problemasArgumentos()', 'check_O10', false],
+    ['O11', 'Output/options', 'Experimental --geopotential: flight levels at their geometric height (h = rH/(r-H)), own cache, same with -j, default unchanged', 'alturaNivelMetros()', 'check_O11', false],
     ['E3', 'Maths', 'Fragile polygon union (20 m overlap, rounding): wrong points below the radar (= S1)', 'Change 6D', 'check_E3', false],
     ['E4', 'Maths', 'Terrain-shadow floor (staircase): not applicable, the PREDICT screening already includes the shadow', 'Q1: staircase flag removed', 'check_E4', false],
     ['E5', 'Maths', 'Feet constant 1/3.2808 instead of 0.3048', 'Change 1', 'check_E5', false],
@@ -842,6 +843,47 @@ function check_O10(): array {
     }
     return $bad ? res('OPEN', implode('; ', $bad))
         : res('FIXED', count($malas) . ' bad command lines (unknown long/short option, stray radar, typo, missing value) stop with an error naming it and the help; 4 valid lines accepted');
+}
+
+function check_O11(): array {
+    // Sin la opción, FL100/FL400 a 3.048/12.192 m; con --geopotential, a la altura geométrica h = r·H/(r − H) con
+    // r = 6.356.766 m (3.049,46/12.215,43 m) en la altitud del KML y en la etiqueta; caché propia (-geo) con otra
+    // firma; mismo resultado con -j 2; y un blanco más alto nunca cubre menos.
+    $args = ['-r', 'paracuellos1', '-s', '100,400,300', '-z'];
+    $wsA = workspace('O11-fl'); $rA = berta($wsA, $args);
+    $wsB = workspace('O11-geo'); $rB = berta($wsB, array_merge($args, ['--geopotential']));
+    $wsC = workspace('O11-geo-j2'); $rC = berta($wsC, array_merge($args, ['--geopotential', '-j', '2']));
+    if (crashed($rA) || crashed($rB) || crashed($rC)) return res('ERROR', "run failed (codes {$rA[0]}, {$rB[0]}, {$rC[0]})");
+    $alt = function (string $ws, int $fl): ?float {
+        $k = mono_kml($ws, 'paracuellos1', $fl);
+        return ($k && preg_match('#<coordinates>\s*[-0-9.]+,[-0-9.]+,([0-9.]+)#', $k, $m)) ? (float) $m[1] : null;
+    };
+    $area = function (string $ws, int $fl): ?float {
+        $k = mono_kml($ws, 'paracuellos1', $fl);
+        return ($k && preg_match('#Área:(?:</b>)? ([0-9.]+,[0-9]+) km#u', $k, $m)) ? (float) str_replace(['.', ','], ['', '.'], $m[1]) : null;
+    };
+    $esperado = ['fl' => [100 => 3048.0, 400 => 12192.0], 'geo' => [100 => 3049.46, 400 => 12215.43]];
+    foreach ([100, 400] as $fl) {
+        if ($alt($wsA, $fl) !== $esperado['fl'][$fl]) return res('OPEN', "default FL$fl KML altitude " . var_export($alt($wsA, $fl), true) . " (expected {$esperado['fl'][$fl]})");
+        if ($alt($wsB, $fl) !== $esperado['geo'][$fl]) return res('OPEN', "--geopotential FL$fl KML altitude " . var_export($alt($wsB, $fl), true) . " (expected {$esperado['geo'][$fl]})");
+    }
+    $kB = (string) mono_kml($wsB, 'paracuellos1', 400);
+    if (!str_contains($kB, 'FL400 (12.215 m)') || !str_contains($kB, 'geopotencial')) return res('OPEN', '--geopotential KML label/name does not show the geometric height or the option');
+    $cA = "$wsA/cache/paracuellos1/paracuellos1-FL400.json"; $cB = "$wsB/cache/paracuellos1/paracuellos1-FL400-geo.json";
+    if (!is_file($cA) || !is_file($cB) || is_file("$wsB/cache/paracuellos1/paracuellos1-FL400.json")) return res('OPEN', 'caches are not kept apart (-geo file expected only with --geopotential)');
+    $fA = json_decode((string) file_get_contents($cA), true)['firma'] ?? null; $fB = json_decode((string) file_get_contents($cB), true)['firma'] ?? null;
+    if (!$fA || $fA === $fB) return res('OPEN', 'the --geopotential cache has the same fingerprint as the default one');
+    $lista = function (string $ws): array {
+        $out = [];
+        foreach (['RESULTADOS', 'cache'] as $d) foreach (files_under("$ws/$d", '/./') as $f) $out[substr($f, strlen($ws) + 1)] = sha1_file($f);
+        ksort($out); return $out;
+    };
+    if ($lista($wsB) !== $lista($wsC)) return res('OPEN', '--geopotential with -j 2 does not give the same files as with -j 1 (option not passed to the workers?)');
+    $aA = $area($wsA, 100); $aB = $area($wsB, 100);
+    if (null === $aA || null === $aB || $aB < $aA) return res('OPEN', "FL100 area with --geopotential ($aB km²) is smaller than without it ($aA km²)");
+    foreach ([$wsA, $wsB, $wsC] as $ws) rmtree("$ws/RESULTADOS");
+    return res('FIXED', sprintf('FL100/FL400 at %.2f/%.2f m (default %.0f/%.0f m), own cache with another fingerprint, same files with -j 2; FL100 area %s → %s km²',
+        $esperado['geo'][100], $esperado['geo'][400], $esperado['fl'][100], $esperado['fl'][400], number_format($aA, 1, ',', '.'), number_format($aB, 1, ',', '.')));
 }
 
 function check_E3(): array {

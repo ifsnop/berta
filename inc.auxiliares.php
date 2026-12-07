@@ -21,6 +21,34 @@ function tieneCobertura($polygons): bool
     return false;
 }
 
+/** Radio nominal de la Tierra de la atmósfera estándar ICAO, para pasar de altura geopotencial a geométrica (m). */
+const BERTA_RADIO_GEOPOTENCIAL = 6356766.0;
+
+/**
+ * Convención de altura de los niveles de vuelo para todo el proceso (--geopotential, experimental). Sin
+ * argumento la consulta; con argumento la fija (se hace una vez, al leer las opciones). Por defecto false.
+ */
+function usarAlturaGeopotencial(?bool $activar = null): bool
+{
+    static $geopotencial = false;
+    if (null !== $activar) {
+        $geopotencial = $activar;
+    }
+    return $geopotencial;
+}
+
+/**
+ * Altura en metros sobre el nivel del mar a la que BERTA calcula un nivel de vuelo.
+ * Por defecto FL · 100 · 0,3048. Con --geopotential (experimental), ese valor es la altura geopotencial H del
+ * nivel con QNH estándar y se devuelve la geométrica h = r·H / (r − H), r = 6.356.766 m, como hace PREDICT
+ * (SRS-ALG-MISC 4.2). Ver docs/flight-levels-geopotential-height.md.
+ */
+function alturaNivelMetros(float $fl): float
+{
+    $h = $fl * 100.0 * BERTA_FEET_TO_METERS;
+    return usarAlturaGeopotencial() ? BERTA_RADIO_GEOPOTENCIAL * $h / (BERTA_RADIO_GEOPOTENCIAL - $h) : $h;
+}
+
 /**
  * Firma de los datos de los que depende la caché monoradar de un sensor: contenido del .rdb y del .scr,
  * si se calcula el cono y la versión de la caché. Si cualquiera cambia, la firma cambia y la caché
@@ -29,18 +57,22 @@ function tieneCobertura($polygons): bool
  *
  * @param array $radar datos del sensor tal y como los devuelve parseRBKFile()
  * @param bool $cono true si se calcula el cono de silencio (-c)
+ * @param bool $geopotencial true con --geopotential (alturas de nivel geopotenciales, experimental)
  * @return string firma sha1
  */
-function firmaCacheMono(array $radar, bool $cono): string
+function firmaCacheMono(array $radar, bool $cono, bool $geopotencial = false): string
 {
     static $firmas = array();
-    $clave = $radar['radar'] . '|' . ($cono ? 'cono' : 'sin-cono');
+    $clave = $radar['radar'] . '|' . ($cono ? 'cono' : 'sin-cono') . '|' . ($geopotencial ? 'geo' : 'fl');
     if (!isset($firmas[$clave])) {
         $rdb = isset($radar['fichero_rdb']) ? @sha1_file($radar['fichero_rdb']) : false;
         $scr = isset($radar['screening']) ? @sha1_file($radar['screening']) : false;
-        $firmas[$clave] = sha1(implode('|', array(
-            BERTA_VERSION_CACHE, $radar['radar'], $rdb ?: 'sin-rdb', $scr ?: 'sin-scr', $cono ? 'cono' : 'sin-cono',
-        )));
+        $partes = array(BERTA_VERSION_CACHE, $radar['radar'], $rdb ?: 'sin-rdb', $scr ?: 'sin-scr', $cono ? 'cono' : 'sin-cono');
+        // sólo se añade con --geopotential: así las firmas (y las cachés) sin la opción no cambian
+        if ($geopotencial) {
+            $partes[] = 'geopotencial';
+        }
+        $firmas[$clave] = sha1(implode('|', $partes));
     }
     return $firmas[$clave];
 }

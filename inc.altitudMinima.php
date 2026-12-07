@@ -259,8 +259,8 @@ function altitudMinimaMapa(array $config, array $mapa): void
         (1 == count($mapa['lista']) ? "Radar" : "Radares") => implode(", ", $mapa['lista']),
         "Mapa" => "nivel más bajo del barrido con cobertura" . ((null !== $alMenos) ? " de {$alMenos}" : ""),
         "Barrido" => "FL{$pad($fl['min'])} a FL{$pad($fl['max'])} cada {$fl['step']} (" .
-            number_format($fl['min'] * 100.0 * BERTA_FEET_TO_METERS, 0, ',', '.') . " m a " .
-            number_format($fl['max'] * 100.0 * BERTA_FEET_TO_METERS, 0, ',', '.') . " m)",
+            number_format(alturaNivelMetros((float) $fl['min']), 0, ',', '.') . " m a " .
+            number_format(alturaNivelMetros((float) $fl['max']), 0, ',', '.') . " m)",
         "Bandas" => count($bandas) . " (FL{$pad(array_key_first($bandas))} a FL{$pad(array_key_last($bandas))})",
         "Área cubierta" => KML_formato_km2($total),
         "Paleta" => $config['paleta'],

@@ -51,6 +51,7 @@ $config = array(
     'radar-data' => "spain.tsk/",
     'fl' => array('min' => 1, 'max' => 400, 'step' => 1),
     'cone' => false,
+    'geopotencial' => false, // --geopotential (experimental): alturas de nivel geopotenciales, ver alturaNivelMetros()
     'max-range' => -1,
     'force' => false,
     'path' => array(
@@ -97,6 +98,9 @@ function etiquetasOpciones(array $config, bool $multi): array
     $etiquetas = array();
     if ($config['cone']) {
         $etiquetas['cono'] = "cono de silencio";
+    }
+    if ($config['geopotencial']) {
+        $etiquetas['geopotencial'] = "alturas de nivel geopotenciales (experimental)";
     }
     if (-1 != $config['max-range']) {
         $alcance = rtrim(rtrim(number_format((float) $config['max-range'], 3, ',', ''), '0'), ',') . " NM";
@@ -228,6 +232,7 @@ function printHelp()
     print "-d                       | --radar-data (path of radar_data.rbk, default ./spain.tsk)" . PHP_EOL;
     print "-s single|min,max,step   | --steps min,max,step (in FL) default (1,400,1) or calculate only single FL" . PHP_EOL;
     print "-c                       | --cone (activa cálculo del cono de silencio)" . PHP_EOL;
+    print "                         | --geopotential (experimental: cada FL es una altura geopotencial y se calcula a su altura geométrica, como PREDICT; escribe en los mismos directorios, usa -O para separarlo)" . PHP_EOL;
     print "-z                       | --disable-kmz (desactiva kmz y genera kml)" . PHP_EOL;
     print "-O dir                   | --output-dir dir (directorio de salida, con MONO/ y MULTI/ dentro; por defecto ./RESULTADOS)" . PHP_EOL;
     print "                         | --min-altitude[=K] (con un barrido -s: mapa con el nivel más bajo con cobertura de cada punto, por radar y, con -2, por conjunto con al menos K radares; K = 1 por defecto)" . PHP_EOL;
@@ -255,7 +260,7 @@ function programaPrincipal(array $config)
     $shortopts .= "k:"; // lee directamente un fichero de screening sin usar radar database
     $shortopts .= "j:"; // procesos en paralelo
     $shortopts .= "O:"; // directorio de salida
-    $longopts = array("radar-list:", "max-range:", "monoradar", "multiradar", "unica", "force", "list", "radar-data:", "help", "steps:", "cone", "disable-kmz", "screening-file:", "jobs:", "trabajador:", "output-dir:", "min-altitude::", "palette:");
+    $longopts = array("radar-list:", "max-range:", "monoradar", "multiradar", "unica", "force", "list", "radar-data:", "help", "steps:", "cone", "disable-kmz", "screening-file:", "jobs:", "trabajador:", "output-dir:", "min-altitude::", "palette:", "geopotential");
     // getopt() ignora en silencio las opciones que no conoce y deja de leer en el primer argumento suelto (por
     // ejemplo "-r barajas paracuellos1" sin comillas también descartaba todo lo que venía detrás): se revisa antes
     $problemas = problemasArgumentos(array_slice($_SERVER['argv'] ?? array(), 1), $shortopts, $longopts);
@@ -319,6 +324,10 @@ function programaPrincipal(array $config)
             case 'c':
                 $config['cone'] =  true;
                 logger(" I> Implementando cálculo del cono de silencio en cobertura");
+                break;
+            case 'geopotential':
+                $config['geopotencial'] = true;
+                logger(" I> Alturas de nivel geopotenciales activadas (experimental): FL300 = 9.157 m en vez de 9.144 m");
                 break;
             case 'max-range':
             case 'm':
@@ -428,6 +437,8 @@ function programaPrincipal(array $config)
         }
     }
 
+    usarAlturaGeopotencial($config['geopotencial']); // antes de cualquier cálculo o KML
+
     if (!class_exists('ZipArchive')) {
         logger(" I> La clase ZipArchive no está instalda, generación de KMZ desactivada");
         $config['disable-kmz'] = true;
@@ -511,12 +522,13 @@ function programaPrincipal(array $config)
         foreach ($config['sensores'] as $sensor) {
             logger(" V> Generando sensor {$sensor}");
             $coberturas[$sensor]['polygons'] = false;
-            // un fichero por sensor, nivel y cálculo del cono: con y sin -c conviven sin pisarse (M2)
+            // un fichero por sensor, nivel, cálculo del cono y convención de altura: con y sin -c o --geopotential
+            // conviven sin pisarse (M2)
             $cache_file = $config['path']['cache'] . $sensor . DIRECTORY_SEPARATOR .
-                "{$sensor}-FL{$nivelVuelo}" . ($config['cone'] ? "-cono" : "") . ".json";
+                "{$sensor}-FL{$nivelVuelo}" . ($config['cone'] ? "-cono" : "") . ($config['geopotencial'] ? "-geo" : "") . ".json";
             // la caché guarda la firma de los datos con los que se calculó (.rdb, .scr, cono, versión);
             // si no coincide con la actual, se recalcula y se sobrescribe (M3)
-            $firma = firmaCacheMono($infoCoral[$sensor], $config['cone']);
+            $firma = firmaCacheMono($infoCoral[$sensor], $config['cone'], $config['geopotencial']);
             logger(" D> Evaluando si leer de la caché {$cache_file}");
             if (false === $config['force']) {
                 if (file_exists($cache_file)) {
@@ -711,7 +723,7 @@ function calculosFL(array $radar, float $fl, string $nivelVuelo, bool $calculoCo
 {
 
     $hA = $radar['screening']['towerHeight'] + $radar['screening']['terrainHeight'];
-    $flm = $fl * 100 * BERTA_FEET_TO_METERS; // fl en metros
+    $flm = alturaNivelMetros($fl); // fl en metros (geopotencial con --geopotential)
     logger(" D> Altitud del radar: " . round($hA) . "m Altitud de vuelo: " . round($flm) . "m / FL" . $nivelVuelo);
     // DISTINCIÓN DE CASOS 
     if ($flm >= $hA) { // CASO A (nivel de vuelo por encima de la posición del radar)
