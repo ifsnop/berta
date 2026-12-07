@@ -8,6 +8,11 @@
  */
 require __DIR__.'/bootstrap.php'; require __DIR__.'/../prototype/reference.php';
 use Ifsnop\MartinezRueda as MR;
+/** Combinaciones de $k elementos de $e sin repetición, en orden lexicográfico de posiciones (el del algoritmo antiguo). */
+function combinaciones(array $e, int $k, int $desde = 0): array {
+  if ($k === 0) return [[]]; $out = [];
+  for ($i = $desde; $i <= count($e) - $k; $i++) foreach (combinaciones($e, $k - 1, $i + 1) as $resto) $out[] = array_merge([$e[$i]], $resto);
+  return $out; }
 $fl = sprintf('%03d', (int)($argv[1] ?? 150)); $sensors = array_slice($argv, 2) ?: explode(',', 'paracuellos1,alcolea,barajas,canchoblanco,erillas,monflorite,valdespina,valladolid,paracuellos2'); sort($sensors);
 $cob = []; foreach ($sensors as $s) { ob_start(); $p = calculosFL(loadRadar($s), (float)$fl, $fl, false); ob_end_clean(); if ($p !== false) $cob[$s] = ['polygons' => $p]; }
 // RDP cost (init_polygons)
@@ -17,7 +22,7 @@ $vin = array_sum(array_map(fn($c)=>array_sum(array_map('count',$c['polygons'])),
 printf("inputs: %d radars, %d vertices | init_polygons with RDP %.3fs, without RDP %.3fs\n", count($sensors), $vin, $tInit, $tNoRdp);
 // current algorithm, no disk cache
 $t=microtime(true); $ops=0; $inter=[]; $suma=[]; $groups=[];
-for ($i=1;$i<=count($sensors);$i++) foreach ((new Combinations($sensors))->getCombinations($i,false) as $g) $groups[]=$g;
+for ($i=1;$i<=count($sensors);$i++) foreach (combinaciones($sensors,$i) as $g) $groups[]=$g;
 foreach ($groups as $g) { $ki=implode('^',$g); $ks=implode('+',$g);
   if (count($g)==1) { $inter[$ki]=$mr[$g[0]]; $suma[$ks]=$mr[$g[0]]; continue; }
   $sub=array_slice($g,0,-1); $last=end($g);

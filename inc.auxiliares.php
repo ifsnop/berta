@@ -127,128 +127,6 @@ function escribirAtomico(string $ruta, string $datos): bool
     return true;
 }
 
-/**
- * @author Ovunc Tukenmez <ovunct@live.com>
- * version 1.0.1 - 10/26/2017
- *
- * @url https://github.com/ovunctukenmez/Combinations/blob/master/Combinations.php
- * This class is used to generate combinations with or without repetition allowed
- * as well as permutations with or without repetition allowed
- */
-class Combinations
-{
-    private $_elements = array();
-
-    public function __construct(array $elements)
-    {
-        $this->setElements($elements);
-    }
-
-    public function setElements(array $elements)
-    {
-        $this->_elements = array_values($elements);
-    }
-
-    public function getCombinations(int $length, bool $with_repetition = false)
-    {
-        $combinations = array();
-
-        foreach ($this->x_calculateCombinations($length, $with_repetition) as $value) {
-            $combinations[] = $value;
-        }
-
-        return $combinations;
-    }
-
-    public function getPermutations(int $length, bool $with_repetition = false)
-    {
-        $permutations = array();
-
-        foreach ($this->x_calculatePermutations($length, $with_repetition) as $value) {
-            $permutations[] = $value;
-        }
-
-        return $permutations;
-    }
-
-    private function x_calculateCombinations(int $length, bool $with_repetition = false, int $position = 0, array $elements = array())
-    {
-
-        $items_count = count($this->_elements);
-
-        for ($i = $position; $i < $items_count; $i++) {
-
-            $elements[] = $this->_elements[$i];
-
-            if (count($elements) == $length) {
-                yield $elements;
-            } else {
-                foreach ($this->x_calculateCombinations($length, $with_repetition, ($with_repetition == true ? $i : $i + 1), $elements) as $value2) {
-                    yield $value2;
-                }
-            }
-
-            array_pop($elements);
-        }
-    }
-
-    private function x_calculatePermutations(int $length, bool $with_repetition = false, array $elements = array(), array $keys = array())
-    {
-
-        foreach ($this->_elements as $key => $value) {
-
-            if ($with_repetition == false) {
-                if (in_array($key, $keys)) {
-                    continue;
-                }
-            }
-
-            $keys[] = $key;
-            $elements[] = $value;
-
-            if (count($elements) == $length) {
-                yield $elements;
-            } else {
-                foreach ($this->x_calculatePermutations($length, $with_repetition, $elements, $keys) as $value2) {
-                    yield $value2;
-                }
-            }
-
-            array_pop($keys);
-            array_pop($elements);
-        }
-    }
-}
-
-/*
- * Convierte un número de segundos en una cadena legible para humanos con unidades
- *
- */
-function timer_unidades(float $t)
-{
-
-    $t = floor($t);
-    $unidad = "";
-    if ($t > 24 * 60 * 60) {
-        $format = "d H:i:s";
-    } else if ($t > 60 * 60) {
-        $format = "H:i:s";
-    } else if ($t > 120) {
-        $format = "i:s";
-    } else {
-        $format = "U";
-        if ($t > 1) {
-            $unidad = "segundos";
-        } else {
-            $unidad = "segundo";
-        }
-    }
-
-    $timer_string = date($format, (int)floor($t));
-
-    return $timer_string . " " . $unidad;
-}
-
 /*
  * Converts decimal degrees in degree, minute, seconds
  * @param $latitude double latitude in decimal degrees
@@ -275,3 +153,15 @@ function DECtoDMS($latitude, $longitude) {
     ];
 }
 
+/** "45,2 s", "3 min 05 s", "1 h 02 min" */
+function formatoDuracion(float $segundos): string
+{
+    if ($segundos < 60) {
+        return number_format($segundos, 1, ',', '.') . " s";
+    }
+    $s = (int) round($segundos);
+    if ($s < 3600) {
+        return intdiv($s, 60) . " min " . str_pad((string) ($s % 60), 2, "0", STR_PAD_LEFT) . " s";
+    }
+    return intdiv($s, 3600) . " h " . str_pad((string) intdiv($s % 3600, 60), 2, "0", STR_PAD_LEFT) . " min";
+}

@@ -259,7 +259,7 @@ function multicobertura(array &$coberturas, int $fl, array $calculoMode, int $al
 	logger(" D> " . "Info memory_usage(" . convertBytes(memory_get_usage(false)) . ") " .
 		"Memory_peak_usage(" . convertBytes(memory_get_peak_usage(false)) . ")");
 	$timer_diff = microtime(true) - $timer;
-	logger(" V> Fin del cálculo de la cobertura multiradar, duración " . timer_unidades($timer_diff));
+	logger(" V> Fin del cálculo de la cobertura multiradar, duración " . formatoDuracion($timer_diff));
 		
 	return $kml;
 }
@@ -338,7 +338,7 @@ function multi_refinar(array $mr_polygons, string $flWithPad): array
 	$numeroRadar = 0;
 	foreach ($mr_polygons as $sensor => $S) {
 		$numeroRadar++;
-		$cajaS = cajaPoligono($S);
+		$cajaS = MR\Algorithm::polygonBounds($S);
 		$anillosS = $S->getArray();
 		$nuevas = array();
 		$nuevasCajas = array();
@@ -347,19 +347,19 @@ function multi_refinar(array $mr_polygons, string $flWithPad): array
 		foreach ($celdas as $nombre => $P) {
 			$numeroZona++;
 			$progreso("radar {$numeroRadar}/{$totalRadares} ({$sensor}), zona {$numeroZona}/{$totalZonas}");
-			$recorte = cajasSolapan($cajas[$nombre], $cajaS) ? recortarACaja($anillosS, $cajas[$nombre]) : null;
+			$recorte = MR\Algorithm::boundsOverlap($cajas[$nombre], $cajaS) ? recortarACaja($anillosS, $cajas[$nombre]) : null;
 			if (null !== $recorte) {
 				$segmentos[$nombre] ??= MR\Algorithm::segments($P);
 				$barrido = MR\Algorithm::combine($segmentos[$nombre], MR\Algorithm::segments($recorte)); $barridos++;
 				$interseccion = MR\Algorithm::polygon(MR\Algorithm::selectIntersect($barrido, false, false));
 				if ($interseccion->numPoints > 0) {
 					$nuevas[$nombre . ',' . $sensor] = $interseccion;
-					$nuevasCajas[$nombre . ',' . $sensor] = cajaPoligono($interseccion);
+					$nuevasCajas[$nombre . ',' . $sensor] = MR\Algorithm::polygonBounds($interseccion);
 					$resta = MR\Algorithm::polygon(MR\Algorithm::selectDifference($barrido, false, false));
 					unset($segmentos[$nombre]); // la celda cambia (o desaparece)
 					if ($resta->numPoints > 0) {
 						$nuevas[$nombre] = $resta;
-						$nuevasCajas[$nombre] = cajaPoligono($resta);
+						$nuevasCajas[$nombre] = MR\Algorithm::polygonBounds($resta);
 					}
 					continue;
 				}
@@ -377,7 +377,7 @@ function multi_refinar(array $mr_polygons, string $flWithPad): array
 		}
 		if ($solo->numPoints > 0) {
 			$nuevas[$sensor] = $solo;
-			$nuevasCajas[$sensor] = cajaPoligono($solo);
+			$nuevasCajas[$sensor] = MR\Algorithm::polygonBounds($solo);
 		}
 		$celdas = $nuevas;
 		$cajas = $nuevasCajas;
@@ -387,35 +387,6 @@ function multi_refinar(array $mr_polygons, string $flWithPad): array
 	}
 	logger(" I> Refinamiento FL{$flWithPad}: " . count($celdas) . " zonas, {$barridos} barridos, " . sprintf('%.2f', microtime(true) - $timer) . "s");
 	return array('celdas' => $celdas, 'union' => $union);
-}
-
-/**
- * Caja [minX, minY, maxX, maxY] de un polígono, o null si está vacío.
- *
- * @return ?array{0: float, 1: float, 2: float, 3: float}
- */
-function cajaPoligono(MR\Polygon $p): ?array
-{
-	$caja = null;
-	foreach ($p->regions as $anillo) {
-		foreach ($anillo as $pt) {
-			if (null === $caja) {
-				$caja = array($pt->x, $pt->y, $pt->x, $pt->y);
-				continue;
-			}
-			if ($pt->x < $caja[0]) $caja[0] = $pt->x;
-			if ($pt->y < $caja[1]) $caja[1] = $pt->y;
-			if ($pt->x > $caja[2]) $caja[2] = $pt->x;
-			if ($pt->y > $caja[3]) $caja[3] = $pt->y;
-		}
-	}
-	return $caja;
-}
-
-/** ¿Se tocan dos cajas (también si sólo comparten un borde)? */
-function cajasSolapan(?array $a, ?array $b): bool
-{
-	return null !== $a && null !== $b && !($a[2] < $b[0] || $b[2] < $a[0] || $a[3] < $b[1] || $b[3] < $a[1]);
 }
 
 /**

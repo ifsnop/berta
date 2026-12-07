@@ -1,6 +1,10 @@
 <?php
 declare(strict_types=1);
 
+// usa la librería de polígonos (GJTools::signedArea); se carga aquí para que el fichero funcione también suelto
+require_once __DIR__ . '/vendor/autoload.php';
+use Ifsnop\MartinezRueda as MR;
+
 const BERTA_PERMISOS = 0775;
 
 /**
@@ -328,7 +332,7 @@ function KML_normalizePolygonsForKML(array $polygons): array
 
         $items[] = [
             'poly' => $poly,
-            'area' => abs(signedArea($poly)),
+            'area' => abs(MR\GJTools::signedArea($poly)),
             'parent' => null,
             'depth' => 0
         ];
@@ -391,7 +395,7 @@ function KML_normalizePolygonsForKML(array $polygons): array
             // en anillos grandes, un índice por bandas de latitud evita recorrer todos sus lados en cada prueba
             if (count($items[$j]['poly']) > BERTA_ANILLO_INDEXADO_PUNTOS) {
                 $bandas[$j] ??= indiceBandasAnillo($items[$j]['poly']);
-                $dentro = anilloDentroDeIndexado($items[$i]['poly'], $items[$j]['poly'], $bandas[$j]);
+                $dentro = anilloDentroDe($items[$i]['poly'], $items[$j]['poly'], $bandas[$j]);
             } else {
                 $dentro = anilloDentroDe($items[$i]['poly'], $items[$j]['poly']);
             }
@@ -461,27 +465,6 @@ function KML_normalizePolygonsForKML(array $polygons): array
 ======================================================= */
 
 /*
- * Calcula el área de la figura
- * Helper de normalizePolygonsForKML
- */
-function signedArea(array $poly): float
-{
-    $sum = 0.0;
-    $n = count($poly);
-
-    for ($i = 0; $i < $n - 1; $i++) {
-        $x1 = $poly[$i][1]; // longitude
-        $y1 = $poly[$i][0]; // latitude
-
-        $x2 = $poly[$i + 1][1]; // longitude
-        $y2 = $poly[$i + 1][0]; // latitude
-
-        $sum += ($x1 * $y2) - ($x2 * $y1);
-    }
-
-    return $sum / 2.0;
-}
-/*
  * Helper de normalizePolygonsForKML
  */
 function isClosed(array $poly): bool
@@ -492,18 +475,17 @@ function isClosed(array $poly): bool
     return $a[0] == $b[0] && $a[1] == $b[1];
 }
 /*
- * Helper de normalizePolygonsForKML
+ * Helpers de normalizePolygonsForKML: orientación del anillo cerrado [[lat, lon], ...] vista en el plano
+ * (lon, lat), la del KML. GJTools::signedArea() toma el primer valor de cada punto como x, así que con
+ * [lat, lon] devuelve el área con el signo cambiado: negativa es antihoraria (CCW) en (lon, lat).
  */
 function ensureCCW(array $poly): array
 {
-    return signedArea($poly) > 0 ? $poly : array_reverse($poly);
+    return MR\GJTools::signedArea($poly) < 0 ? $poly : array_reverse($poly);
 }
-/*
- * Helper de normalizePolygonsForKML
- */
 function ensureCW(array $poly): array
 {
-    return signedArea($poly) < 0 ? $poly : array_reverse($poly);
+    return MR\GJTools::signedArea($poly) > 0 ? $poly : array_reverse($poly);
 }
 /**
  * Helper de KML_normalizePolygonsForKML: ¿el anillo $a está dentro del anillo $b?
@@ -515,20 +497,26 @@ function ensureCW(array $poly): array
  * convertía en otro polígono exterior y quedaba relleno (X7). Ahora se decide con el primer vértice de $a
  * que no está sobre el borde de $b.
  *
+ * Con el índice por bandas de $b (indiceBandasAnillo) sólo se miran los lados que pueden influir en cada
+ * punto; el resultado es el mismo, porque la paridad de cruces y «sobre algún lado» no dependen del orden.
+ *
  * @param array $a anillo [[lat, lon], ...]
  * @param array $b anillo candidato a contenerlo
+ * @param ?array $indice indiceBandasAnillo($b), o null para recorrer todos sus lados
  * @return bool true si $a está dentro de $b
  */
-function anilloDentroDe(array $a, array $b): bool
+function anilloDentroDe(array $a, array $b, ?array $indice = null): bool
 {
     $n = count($b);
     foreach ($a as $p) {
-        if (!puntoSobreBorde($p, $b, $n)) {
-            return pointInPolygon($p[0], $p[1], $b, $n);
+        $lados = (null === $indice) ? null : puntoBandaAnillo($p[0], $indice);
+        if (!puntoSobreBorde($p, $b, $n, $lados)) {
+            return pointInPolygon($p[0], $p[1], $b, $n, $lados);
         }
     }
     // degenerado: todos los vértices de $a sobre el borde de $b (anillos coincidentes); se decide con el primero
-    return pointInPolygon($a[0][0], $a[0][1], $b, $n);
+    $lados = (null === $indice) ? null : puntoBandaAnillo($a[0][0], $indice);
+    return pointInPolygon($a[0][0], $a[0][1], $b, $n, $lados);
 }
 
 /** Anillos con más puntos que esto usan índice por bandas en KML_normalizePolygonsForKML(). */
@@ -565,23 +553,6 @@ function indiceBandasAnillo(array $poly): array
     return array('min' => $min, 'alto' => $alto, 'n' => $nb, 'bandas' => $bandas);
 }
 
-/**
- * anilloDentroDe() con el índice de indiceBandasAnillo() de $b: mismo resultado (las mismas pruebas sobre los
- * lados que pueden influir; la paridad de cruces y «sobre algún lado» no dependen del orden), sin recorrer todo $b.
- */
-function anilloDentroDeIndexado(array $a, array $b, array $indice): bool
-{
-    $n = count($b);
-    foreach ($a as $p) {
-        $lados = puntoBandaAnillo($p[0], $indice);
-        if (!puntoSobreBordeLados($p, $b, $n, $lados)) {
-            return puntoEnPoligonoLados($p[0], $p[1], $b, $n, $lados);
-        }
-    }
-    $lados = puntoBandaAnillo($a[0][0], $indice);
-    return puntoEnPoligonoLados($a[0][0], $a[0][1], $b, $n, $lados);
-}
-
 /** Lados (índice del vértice final) de la banda de la latitud $y; vacío si queda fuera del anillo. */
 function puntoBandaAnillo(float $y, array $indice): array
 {
@@ -591,50 +562,18 @@ function puntoBandaAnillo(float $y, array $indice): array
     return $indice['bandas'][$banda] ?? array();
 }
 
-/** puntoSobreBorde() limitado a los lados $lados (índices del vértice final de cada lado). */
-function puntoSobreBordeLados(array $p, array $poly, int $n, array $lados, float $tol = BERTA_TOLERANCIA_BORDE): bool
-{
-    [$y, $x] = $p;
-    foreach ($lados as $i) {
-        $j = (0 === $i) ? $n - 1 : $i - 1;
-        [$y1, $x1] = $poly[$j];
-        [$y2, $x2] = $poly[$i];
-        if ($x < min($x1, $x2) - $tol || $x > max($x1, $x2) + $tol || $y < min($y1, $y2) - $tol || $y > max($y1, $y2) + $tol) {
-            continue;
-        }
-        $len = hypot($x2 - $x1, $y2 - $y1);
-        if (0.0 == $len) {
-            if (hypot($x - $x1, $y - $y1) <= $tol) return true;
-            continue;
-        }
-        if (abs(($x2 - $x1) * ($y - $y1) - ($y2 - $y1) * ($x - $x1)) / $len <= $tol) return true;
-    }
-    return false;
-}
-
-/** pointInPolygon() limitado a los lados $lados (índices del vértice final de cada lado). */
-function puntoEnPoligonoLados(float $y, float $x, array $poly, int $n, array $lados): bool
-{
-    $inside = false;
-    foreach ($lados as $i) {
-        $j = (0 === $i) ? $n - 1 : $i - 1;
-        $xi = $poly[$i][1]; $yi = $poly[$i][0];
-        $xj = $poly[$j][1]; $yj = $poly[$j][0];
-        if ((($yi > $y) != ($yj > $y)) && ($x < ($xj - $xi) * ($y - $yi) / (($yj - $yi)) + $xi)) {
-            $inside = !$inside;
-        }
-    }
-    return $inside;
-}
-
 /**
  * Helper de anilloDentroDe: ¿el punto [lat, lon] está sobre algún lado del anillo, con tolerancia $tol en
  * grados (1e-10° ≈ 0,01 mm)?
+ *
+ * @param ?array $lados sólo esos lados (índice del vértice final de cada lado j -> i, con j = i - 1 y
+ *        j = n - 1 para i = 0), p. ej. los de una banda de indiceBandasAnillo(); null para todos
  */
-function puntoSobreBorde(array $p, array $poly, int $n, float $tol = 1e-10): bool
+function puntoSobreBorde(array $p, array $poly, int $n, ?array $lados = null, float $tol = BERTA_TOLERANCIA_BORDE): bool
 {
     [$y, $x] = $p;
-    for ($i = 0, $j = $n - 1; $i < $n; $j = $i++) {
+    foreach ($lados ?? ($n > 0 ? range(0, $n - 1) : array()) as $i) {
+        $j = (0 === $i) ? $n - 1 : $i - 1;
         [$y1, $x1] = $poly[$j];
         [$y2, $x2] = $poly[$i];
         if ($x < min($x1, $x2) - $tol || $x > max($x1, $x2) + $tol || $y < min($y1, $y2) - $tol || $y > max($y1, $y2) + $tol) {
@@ -650,41 +589,27 @@ function puntoSobreBorde(array $p, array $poly, int $n, float $tol = 1e-10): boo
     }
     return false;
 }
-/*
-    * Test if point is inside polygon
-    * @param float $x latitude
-    * @param float $y longitude
-    * @param array $poly list of points [[lat, lon], ...] doesn't need to be closed
-    * @param int $n number of points in poly
-    * @return bool true if inside
-    */
-function pointInPolygon(float $y, float $x, array &$poly, int $n): bool
+
+/**
+ * ¿Está el punto dentro del anillo? (paridad de cruces de un rayo hacia el este). Un punto sobre el borde
+ * puede dar cualquiera de las dos respuestas: si importa, se comprueba antes con puntoSobreBorde().
+ *
+ * @param float $y latitud
+ * @param float $x longitud
+ * @param array $poly anillo [[lat, lon], ...], cerrado o no
+ * @param int $n número de puntos de $poly
+ * @param ?array $lados sólo esos lados (como en puntoSobreBorde()); null para todos
+ */
+function pointInPolygon(float $y, float $x, array $poly, int $n, ?array $lados = null): bool
 {
-    // Devuelve:
-    //  true  -> dentro
-    //  false  -> fuera
-    //  exception -> sobre el borde 
-    
     $inside = false;
-    // $x = $p[1]; // lon
-    // $y = $p[0]; // lat
-    // $n = count($poly);
-                
-    for ($i = 0, $j = $n - 1; $i < $n; $j = $i++) {
-        $xi = $poly[$i][1];
-        $yi = $poly[$i][0];
-
-        $xj = $poly[$j][1];
-        $yj = $poly[$j][0];
-       
-        $intersect =
-            (($yi > $y) != ($yj > $y)) &&
-            ($x < ($xj - $xi) * ($y - $yi) / (($yj - $yi)) + $xi);
-
-        if ($intersect) {
+    foreach ($lados ?? ($n > 0 ? range(0, $n - 1) : array()) as $i) {
+        $j = (0 === $i) ? $n - 1 : $i - 1;
+        $xi = $poly[$i][1]; $yi = $poly[$i][0];
+        $xj = $poly[$j][1]; $yj = $poly[$j][0];
+        if ((($yi > $y) != ($yj > $y)) && ($x < ($xj - $xi) * ($y - $yi) / ($yj - $yi) + $xi)) {
             $inside = !$inside;
         }
-        
     }
     return $inside;
 }

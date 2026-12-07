@@ -153,19 +153,6 @@ function etiquetarLinea(string $linea, string $etiqueta): string
     return "[{$etiqueta}] {$linea}";
 }
 
-/** "45,2 s", "3 min 05 s", "1 h 02 min" */
-function formatoDuracion(float $segundos): string
-{
-    if ($segundos < 60) {
-        return number_format($segundos, 1, ',', '.') . " s";
-    }
-    $s = (int) round($segundos);
-    if ($s < 3600) {
-        return intdiv($s, 60) . " min " . str_pad((string) ($s % 60), 2, "0", STR_PAD_LEFT) . " s";
-    }
-    return intdiv($s, 3600) . " h " . str_pad((string) intdiv($s % 3600, 60), 2, "0", STR_PAD_LEFT) . " min";
-}
-
 /**
  * Progreso de un barrido: tiempo transcurrido y restante (como mucho una línea cada BERTA_PROGRESO_SEGUNDOS)
  * y resumen final. En un proceso de -j sólo escribe la marca de nivel terminado; el coordinador lleva la cuenta.
