@@ -36,5 +36,14 @@
         "min_agreement": 0.993,
         "max_shift_px": 0,
         "note": "PREDICT export, 5 ft, stereographic WGS84 310 m pixels. Not a whole flight level, so BERTA is computed with tests/predict/berta_altura.php (calculosFL at 5 ft). BERTA on 2026-12-06 (spain.tsk EGM96 screening): agreement 0.9936, IoU 0.9699, shift (0, 0), only BERTA 78 / only PREDICT 4529 px. PREDICT reaches about 1.5 km further at the sea edge, as if the target were about 0.9 m higher (see tests/README.md, 'aspontes a 0, 3 y 5 ft')."
+    },
+    {
+        "radar": "aspontes",
+        "fl": 5,
+        "geotiff": "aspontes_500ft.tiff",
+        "min_iou": 0.995,
+        "min_agreement": 0.998,
+        "max_shift_px": 0,
+        "note": "PREDICT export, 500 ft, stereographic WGS84 525 m pixels, standard QNH. BERTA on 2026-12-07 (spain.tsk EGM96 screening): agreement 0.9993, IoU 0.9956, kappa 0.997, shift (0, 0), only BERTA 355 / only PREDICT 177 px, 93% of mismatches within 1 px of the edge. The ~0.9 m target-height margin seen at 0/3/5 ft would add only ~150 m at the sea edge here, below one pixel."
     }
 ]

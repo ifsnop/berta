@@ -44,6 +44,11 @@ php tests/predict_geotiff_compare.php --tif X.tif --kml Y.kml [--lat L --lon L] 
     coincidencia 0,994 y 0,993. No son niveles enteros, y `main.php -s` sólo admite múltiplos de 100 ft. Por eso
     el caso lleva `height_ft` y BERTA se calcula con `predict/berta_altura.php`, que llama a `calculosFL()` del
     código que se prueba (también con `--root`).
+  - aspontes a 500 ft (FL005), con coincidencia 99,93 %, IoU 99,56 % y desplazamiento (0, 0). Usa los umbrales
+    por defecto, como sesolles: el 93 % de las diferencias está a un píxel (525 m) o menos del borde. El margen
+    de ~0,9 m de los casos de 0, 3 y 5 ft solo alargaría aquí el borde del mar unos 150 m, menos de un píxel.
+- Las referencias se exportan siempre con QNH estándar (1013,25 hPa). BERTA no modela el QNH: a niveles bajos
+  tiene sentido aeronáutico, pero no para comparar coberturas.
 - Formatos admitidos: RGB de 8 bits, en teselas o franjas, sin compresión o con deflate; proyección estereográfica
   (la de PREDICT) o geográficas, sobre WGS84.
 - Cada píxel se clasifica por su matiz: cobertura si R − G > 5 (el morado de PREDICT), sin cobertura si
@@ -90,9 +95,15 @@ casi no cubre nada fuera de lo que cubre PREDICT (34–78 píxeles).
     a 3 ft).
   - Celdas de tamaño fijo en la exportación: darían un exceso constante en kilómetros, no en metros.
   - Una mezcla de alturas elipsoidales y EGM96: supondría unos 50 m.
-- No hay ningún error de BERTA que lo explique: el perfil se usa tal como lo da PREDICT. La especificación
-  (`docs/SASSC-PREDICT-SRS-ALG-LOS.md`, `docs/SASSC-PREDICT-SSDD.md`) no menciona un margen así; las
-  resoluciones verticales de PREDICT son de 10 ft o más. Queda por confirmar con PREDICT.
+- No hay ningún error de BERTA que lo explique: el perfil se usa tal como lo da PREDICT. La especificación no
+  menciona un margen así (`docs/SASSC-PREDICT-SRS-ALG-LOS.md`, `docs/SASSC-PREDICT-SSDD.md`), y las resoluciones
+  verticales de PREDICT son de 10 ft o más. Una causa posible, sin confirmar, está en
+  `docs/SASSC-PREDICT-SRS-ALG-MISC.md` 4.3: PREDICT calcula en alturas WGS84 y pasa de EGM96 a WGS84 interpolando
+  el geoide en una rejilla de 15'×15'. Según el documento, el error llega a 1,25 m en el peor caso y es menor de
+  0,45 m en el 99 % de los casos. Si la superficie del mar y la altura del blanco se convierten con valores de
+  geoide algo distintos, sale una diferencia de ese orden.
+- El caso de 500 ft encaja con un margen fijo en altura: a esa altura, ~0,9 m más solo alargan el borde del mar
+  unos 150 m. Allí el borde coincide dentro de un píxel (diferencias de −0,7 a +0,6 km con píxeles de 525 m).
 - Hasta entonces se acepta esta diferencia: los umbrales de los casos la dejan pasar, pero no las líneas
   radiales de 0 ft. Para ver cada discrepancia: `php tests/predict_geotiff_compare.php --tif
   tests/predict/aspontes_0ft.tiff --kml <aspontes-FL000.kml> --lat 43.512061 --lon -7.822283`.
