@@ -68,6 +68,7 @@ $config = array(
     'paleta' => BERTA_ALTMIN_PALETA_DEFECTO, // colores del mapa de altitud mínima (--palette)
 );
 
+relanzarConJit();
 programaPrincipal($config);
 
 logger (" V> " . "Info memory_usage(" . convertBytes(memory_get_usage(false)) . ") " .

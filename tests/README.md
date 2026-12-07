@@ -139,6 +139,7 @@ BERTA sale por STDERR, así que conviene añadir `2>/dev/null`. Con `BERTA_WORK=
 | `sweep_speed.php` | Barrido FL1–400: código actual frente al prototipo | S2 |
 | `sweep_calculosfl.php` | Tiempo de `calculosFL()` en FL1–400 con el código que haya | S1, S2 |
 | `multi_refinement.php` | Multiradar: todos los grupos frente al refinamiento incremental | X6, S3 |
+| `multi_refinement_speed.php` | Refinamiento multiradar con cajas, barrido compartido y recorte frente al bucle anterior: tiempo y área de cada zona (sale con 1 si difieren) | X6, S3 |
 | `multi_levels_sampling.php` | Por muestreo, que cada punto caiga en la capa multiradar correcta del KML | X1, X2 |
 | `patched_vs_prototype.php` | Código de los Cambios 6–8 frente a la referencia | Cambio 6 |
 

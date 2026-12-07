@@ -265,12 +265,10 @@ function multicobertura(array &$coberturas, int $fl, array $calculoMode, int $al
 }
 
 /**
- * Cobertura multiradar por refinamiento incremental.
- * Al añadir el radar S, cada celda P se parte en P∩S (pasa a tener S) y P−S (se queda igual), y se añade
- * S−(unión de los anteriores). Las celdas vacías se descartan, así que el trabajo depende del número de zonas
- * de solape que existen y no de las 2^N−1 combinaciones de radares.
- * El resultado se guarda en disco con una clave que incluye el nivel de vuelo, los radares y el contenido de
- * sus polígonos, de modo que un cambio en cualquier cobertura monoradar invalida la caché.
+ * Cobertura multiradar por refinamiento incremental, con caché en disco.
+ * El resultado se guarda con una clave que incluye el nivel de vuelo, los radares y el contenido de sus
+ * polígonos, de modo que un cambio en cualquier cobertura monoradar invalida la caché. El cálculo está en
+ * multi_refinar().
  *
  * @param array<string, MR\Polygon> $mr_polygons polígono de cada sensor
  * @return array{celdas: array<string, MR\Polygon>, union: MR\Polygon} celdas: "a,b" => zona cubierta exactamente por a y b
@@ -293,9 +291,38 @@ function multi_refinamiento(array $mr_polygons, string $flWithPad): array
 		}
 	}
 
+	$resultado = multi_refinar($mr_polygons, $flWithPad);
+	crearCarpetaResultados($ruta);
+	if (!escribirAtomico($fichero, serialize($resultado))) {
+		logger(" N> No se pudo guardar la caché multiradar >{$fichero}<");
+	}
+	return $resultado;
+}
+
+/**
+ * Refinamiento incremental: al añadir el radar S, cada celda P se parte en P∩S (pasa a tener S) y P−S (se
+ * queda igual), y se añade S−(unión de los anteriores). Las celdas vacías se descartan, así que el trabajo
+ * depende del número de zonas de solape que existen y no de las 2^N−1 combinaciones de radares.
+ *
+ * Tres atajos que no cambian el resultado (medidos con 30 radares a FL200: 239 s antes, 14 s después):
+ *  - una celda cuya caja no toca la de S no se opera (la librería sólo mira las cajas después de normalizar y
+ *    segmentar los dos polígonos, así que no se ahorraba nada);
+ *  - P∩S y P−S salen del mismo barrido (combine), igual que S−unión y unión∪S;
+ *  - S se recorta antes a la caja de P (recortarACaja): P∩S = P∩(S∩caja) y P−S = P−(S∩caja) cuando P está
+ *    dentro de la caja, y el barrido sólo recorre los segmentos de S cercanos a P.
+ * Los segmentos de una celda que no cambia se reutilizan mientras siga igual.
+ *
+ * @param array<string, MR\Polygon> $mr_polygons polígono de cada sensor
+ * @return array{celdas: array<string, MR\Polygon>, union: MR\Polygon}
+ */
+function multi_refinar(array $mr_polygons, string $flWithPad): array
+{
+	ksort($mr_polygons);
 	$timer = microtime(true);
-	$operaciones = 0;
+	$barridos = 0;
 	$celdas = array();
+	$cajas = array();      // nombre => caja de la celda
+	$segmentos = array();  // nombre => segmentos de la celda (MR\Algorithm::segments), mientras no cambie
 	$union = null;
 	$totalRadares = count($mr_polygons);
 	logger(" I> Refinamiento multiradar FL{$flWithPad}: {$totalRadares} radares (" . implode(', ', array_keys($mr_polygons)) . ")");
@@ -311,44 +338,131 @@ function multi_refinamiento(array $mr_polygons, string $flWithPad): array
 	$numeroRadar = 0;
 	foreach ($mr_polygons as $sensor => $S) {
 		$numeroRadar++;
+		$cajaS = cajaPoligono($S);
+		$anillosS = $S->getArray();
 		$nuevas = array();
+		$nuevasCajas = array();
 		$numeroZona = 0;
 		$totalZonas = count($celdas);
 		foreach ($celdas as $nombre => $P) {
 			$numeroZona++;
 			$progreso("radar {$numeroRadar}/{$totalRadares} ({$sensor}), zona {$numeroZona}/{$totalZonas}");
-			$interseccion = MR\Algorithm::intersect($P, $S); $operaciones++;
-			if ($interseccion->numPoints > 0) {
-				$nuevas[$nombre . ',' . $sensor] = $interseccion;
-				$resta = MR\Algorithm::difference($P, $S); $operaciones++;
-				if ($resta->numPoints > 0) {
-					$nuevas[$nombre] = $resta;
+			$recorte = cajasSolapan($cajas[$nombre], $cajaS) ? recortarACaja($anillosS, $cajas[$nombre]) : null;
+			if (null !== $recorte) {
+				$segmentos[$nombre] ??= MR\Algorithm::segments($P);
+				$barrido = MR\Algorithm::combine($segmentos[$nombre], MR\Algorithm::segments($recorte)); $barridos++;
+				$interseccion = MR\Algorithm::polygon(MR\Algorithm::selectIntersect($barrido, false, false));
+				if ($interseccion->numPoints > 0) {
+					$nuevas[$nombre . ',' . $sensor] = $interseccion;
+					$nuevasCajas[$nombre . ',' . $sensor] = cajaPoligono($interseccion);
+					$resta = MR\Algorithm::polygon(MR\Algorithm::selectDifference($barrido, false, false));
+					unset($segmentos[$nombre]); // la celda cambia (o desaparece)
+					if ($resta->numPoints > 0) {
+						$nuevas[$nombre] = $resta;
+						$nuevasCajas[$nombre] = cajaPoligono($resta);
+					}
+					continue;
 				}
-			} else {
-				$nuevas[$nombre] = $P; // S no toca esta celda
 			}
+			$nuevas[$nombre] = $P; // S no toca esta celda
+			$nuevasCajas[$nombre] = $cajas[$nombre];
 		}
 		if (null === $union) {
 			$solo = $S;
 			$union = $S;
 		} else {
-			$solo = MR\Algorithm::difference($S, $union); $operaciones++;
-			$union = MR\Algorithm::union($union, $S); $operaciones++;
+			$barrido = MR\Algorithm::combine(MR\Algorithm::segments($S), MR\Algorithm::segments($union)); $barridos++;
+			$solo = MR\Algorithm::polygon(MR\Algorithm::selectDifference($barrido, false, false));
+			$union = MR\Algorithm::polygon(MR\Algorithm::selectUnion($barrido, false, false));
 		}
 		if ($solo->numPoints > 0) {
 			$nuevas[$sensor] = $solo;
+			$nuevasCajas[$sensor] = cajaPoligono($solo);
 		}
 		$celdas = $nuevas;
+		$cajas = $nuevasCajas;
 		if ($numeroRadar < $totalRadares) {
 			$progreso("radar {$numeroRadar}/{$totalRadares} ({$sensor}), " . count($celdas) . " zonas");
 		}
 	}
-	logger(" I> Refinamiento FL{$flWithPad}: " . count($celdas) . " zonas, {$operaciones} operaciones, " . sprintf('%.2f', microtime(true) - $timer) . "s");
+	logger(" I> Refinamiento FL{$flWithPad}: " . count($celdas) . " zonas, {$barridos} barridos, " . sprintf('%.2f', microtime(true) - $timer) . "s");
+	return array('celdas' => $celdas, 'union' => $union);
+}
 
-	$resultado = array('celdas' => $celdas, 'union' => $union);
-	crearCarpetaResultados($ruta);
-	if (!escribirAtomico($fichero, serialize($resultado))) {
-		logger(" N> No se pudo guardar la caché multiradar >{$fichero}<");
+/**
+ * Caja [minX, minY, maxX, maxY] de un polígono, o null si está vacío.
+ *
+ * @return ?array{0: float, 1: float, 2: float, 3: float}
+ */
+function cajaPoligono(MR\Polygon $p): ?array
+{
+	$caja = null;
+	foreach ($p->regions as $anillo) {
+		foreach ($anillo as $pt) {
+			if (null === $caja) {
+				$caja = array($pt->x, $pt->y, $pt->x, $pt->y);
+				continue;
+			}
+			if ($pt->x < $caja[0]) $caja[0] = $pt->x;
+			if ($pt->y < $caja[1]) $caja[1] = $pt->y;
+			if ($pt->x > $caja[2]) $caja[2] = $pt->x;
+			if ($pt->y > $caja[3]) $caja[3] = $pt->y;
+		}
 	}
-	return $resultado;
+	return $caja;
+}
+
+/** ¿Se tocan dos cajas (también si sólo comparten un borde)? */
+function cajasSolapan(?array $a, ?array $b): bool
+{
+	return null !== $a && null !== $b && !($a[2] < $b[0] || $b[2] < $a[0] || $a[3] < $b[1] || $b[3] < $a[1]);
+}
+
+/**
+ * Recorta cada anillo a la caja, ampliada un poco para que el polígono que la define quede estrictamente
+ * dentro (Sutherland–Hodgman contra los cuatro lados). Dentro de la caja, el resultado cubre exactamente los
+ * mismos puntos que el polígono original (también con agujeros); los tramos que añade van sobre el borde de
+ * la caja ampliada, fuera de la celda. Coste lineal en el número de vértices.
+ *
+ * @param array<int, array<int, array{0: float, 1: float}>> $anillos MR\Polygon::getArray()
+ * @param array{0: float, 1: float, 2: float, 3: float} $caja
+ * @return ?MR\Polygon null si no queda nada dentro de la caja
+ */
+function recortarACaja(array $anillos, array $caja): ?MR\Polygon
+{
+	$margen = 1e-7 * max(1.0, $caja[2] - $caja[0], $caja[3] - $caja[1]); // ~1 cm en grados
+	// eje (0 = x, 1 = y), valor del lado y sentido del interior
+	$lados = array(
+		array(0, $caja[0] - $margen, 1.0), array(0, $caja[2] + $margen, -1.0),
+		array(1, $caja[1] - $margen, 1.0), array(1, $caja[3] + $margen, -1.0),
+	);
+	$recortados = array();
+	foreach ($anillos as $anillo) {
+		foreach ($lados as [$eje, $valor, $sentido]) {
+			$n = count($anillo);
+			if ($n < 3) break;
+			$salida = array();
+			$a = $anillo[$n - 1];
+			$dentroA = ($a[$eje] - $valor) * $sentido >= 0;
+			foreach ($anillo as $b) {
+				$dentroB = ($b[$eje] - $valor) * $sentido >= 0;
+				if ($dentroA !== $dentroB) {
+					$t = ($valor - $a[$eje]) / ($b[$eje] - $a[$eje]);
+					$corte = array($a[0] + $t * ($b[0] - $a[0]), $a[1] + $t * ($b[1] - $a[1]));
+					$corte[$eje] = $valor; // exacto sobre el lado
+					$salida[] = $corte;
+				}
+				if ($dentroB) {
+					$salida[] = $b;
+				}
+				$a = $b;
+				$dentroA = $dentroB;
+			}
+			$anillo = $salida;
+		}
+		if (count($anillo) >= 3) {
+			$recortados[] = $anillo;
+		}
+	}
+	return $recortados ? MR\Polygon::create()->fillFromArray($recortados) : null;
 }

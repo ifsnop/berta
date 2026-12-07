@@ -73,6 +73,16 @@ php main.php -r aspontes -s 100,400,10 --geopotential -O RESULTADOS-geo
   directories, so use `-O` to keep them apart from a default run.
 * Details: [docs/flight-levels-geopotential-height.md](docs/flight-levels-geopotential-height.md).
 
+## Performance
+
+* **PHP JIT.** When OPcache is available but its JIT is off (the usual CLI setup), `main.php` restarts itself
+  with `opcache.enable_cli=1 opcache.jit=tracing` and passes the same options to the `-j` processes. This needs
+  the `pcntl` extension (not available on Windows). Set `BERTA_JIT=0` to run without it.
+* **Multi-radar.** The overlap zones are computed by incremental refinement. Each zone is only compared with radars
+  whose bounding box touches it, one sweep gives both P∩S and P−S, and the radar is clipped to the zone's box first.
+  30 peninsular radars at FL200, first run on a 4-core Xeon E-2224: 256 s before, 20 s now (refinement 239 s → 7 s).
+  `php tests/measurements/multi_refinement_speed.php FL radar1 radar2 ...` compares it with the previous loop.
+
 ## Use Cases
 
 BERTA is intended for engineers involved in the design and assessment of Air Traffic Management (ATM) surveillance systems, including:

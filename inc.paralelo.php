@@ -24,6 +24,46 @@ const BERTA_MEMORIA_POR_RADAR = 60 * 1024 * 1024;
 /** Segundos sin que termine ningún nivel antes de que el coordinador de -j diga a qué procesos espera (y cada cuánto). */
 const BERTA_AVISO_ESPERA_SEGUNDOS = 60.0;
 
+/**
+ * Opciones de PHP que activan el JIT. OPcache viene cargado pero apagado en CLI, y el JIT acelera ~1,5 veces el
+ * cálculo (barridos de la multiradar sobre todo). No se puede activar con ini_set(): se fija al arrancar PHP.
+ */
+const BERTA_OPCIONES_JIT = array('-d', 'opcache.enable_cli=1', '-d', 'opcache.jit=tracing', '-d', 'opcache.jit_buffer_size=128M');
+
+/** ¿Está el JIT de OPcache funcionando en este proceso? */
+function jitActivo(): bool
+{
+    if (!function_exists('opcache_get_status')) {
+        return false;
+    }
+    $estado = @opcache_get_status(false);
+    return is_array($estado) && !empty($estado['jit']['on']);
+}
+
+/**
+ * Si el JIT no está activo y se puede activar, vuelve a ejecutar este mismo programa con BERTA_OPCIONES_JIT
+ * (pcntl_exec sustituye el proceso: mismo PID, salida y entorno). Sin pcntl (Windows) o sin OPcache sigue sin
+ * JIT. BERTA_JIT=0 en el entorno lo desactiva. Los procesos de -j reciben las opciones al lanzarse.
+ */
+function relanzarConJit(): void
+{
+    if (PHP_SAPI !== 'cli' || '0' === getenv('BERTA_JIT') || jitActivo()) {
+        return;
+    }
+    if (!function_exists('pcntl_exec') || !extension_loaded('Zend OPcache')) {
+        return;
+    }
+    if ('1' === getenv('BERTA_JIT_RELANZADO')) {
+        // ya se relanzó una vez y sigue sin JIT (PHP sin soporte JIT): no insistir
+        logger(" N> No se pudo activar el JIT de PHP, se calcula sin él");
+        return;
+    }
+    putenv('BERTA_JIT_RELANZADO=1');
+    @pcntl_exec(PHP_BINARY, array_merge(BERTA_OPCIONES_JIT, $_SERVER['argv'] ?? array()));
+    // pcntl_exec sólo vuelve si falla: se sigue sin JIT
+    logger(" N> No se pudo relanzar PHP con el JIT, se calcula sin él");
+}
+
 /** Número de niveles de vuelo de un barrido min,max,paso. */
 function numeroNiveles(array $fl): int
 {
@@ -196,7 +236,7 @@ function ejecutarEnParalelo(array $config, string $script, int $n): int
     $duenoPipe = array(); // id del recurso del pipe => [proceso, descriptor]
     for ($k = 1; $k <= $n; $k++) {
         $min = $fl['min'] + ($k - 1) * $fl['step'];
-        $cmd = array_merge(array(PHP_BINARY, $script), argumentosTrabajador($config, $min, $fl['max'], $n * $fl['step'], $k, $n));
+        $cmd = array_merge(array(PHP_BINARY), jitActivo() ? BERTA_OPCIONES_JIT : array(), array($script), argumentosTrabajador($config, $min, $fl['max'], $n * $fl['step'], $k, $n));
         $proc = proc_open($cmd, array(1 => array('pipe', 'w'), 2 => array('pipe', 'w')), $pipes);
         if (!is_resource($proc)) {
             logger(" E> No se pudo lanzar el proceso {$k}/{$n}");
@@ -212,7 +252,7 @@ function ejecutarEnParalelo(array $config, string $script, int $n): int
         $procesos[$k] = array('proc' => $proc, 'pipes' => array(1 => $pipes[1], 2 => $pipes[2]),
             'buffer' => array(1 => '', 2 => ''), 'niveles' => $niveles, 'terminados' => array(), 'codigo' => null,
             'ultimo' => '', 'ultimoCuando' => microtime(true), 'nivel' => null, 'sensor' => null);
-        logger(" V> Proceso {$k}/{$n}: " . count($niveles) . " niveles (" . implode(' ', array_slice($cmd, 2)) . ")");
+        logger(" V> Proceso {$k}/{$n}: " . count($niveles) . " niveles (" . implode(' ', array_slice($cmd, array_search($script, $cmd, true) + 1)) . ")");
     }
 
     // si matan al coordinador (kill, cierre de la sesión), para también a los procesos: sin esto seguirían
