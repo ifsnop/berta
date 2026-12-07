@@ -57,7 +57,7 @@ function alturaNivelMetros(float $fl): float
  *
  * @param array $radar datos del sensor tal y como los devuelve parseRBKFile()
  * @param bool $cono true si se calcula el cono de silencio (-c)
- * @param bool $geopotencial true con --geopotential (alturas de nivel geopotenciales, experimental)
+ * @param bool $geopotencial true con --geopotential (FL como altitud geopotencial ISA, experimental)
  * @return string firma sha1
  */
 function firmaCacheMono(array $radar, bool $cono, bool $geopotencial = false): string

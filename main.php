@@ -51,7 +51,7 @@ $config = array(
     'radar-data' => "spain.tsk/",
     'fl' => array('min' => 1, 'max' => 400, 'step' => 1),
     'cone' => false,
-    'geopotencial' => false, // --geopotential (experimental): alturas de nivel geopotenciales, ver alturaNivelMetros()
+    'geopotencial' => false, // --geopotential (experimental): FL como altitud geopotencial ISA, ver alturaNivelMetros()
     'max-range' => -1,
     'force' => false,
     'path' => array(
@@ -100,7 +100,7 @@ function etiquetasOpciones(array $config, bool $multi): array
         $etiquetas['cono'] = "cono de silencio";
     }
     if ($config['geopotencial']) {
-        $etiquetas['geopotencial'] = "alturas de nivel geopotenciales (experimental)";
+        $etiquetas['geopotencial'] = "FL como altitud geopotencial ISA, convertida a geométrica (experimental)";
     }
     if (-1 != $config['max-range']) {
         $alcance = rtrim(rtrim(number_format((float) $config['max-range'], 3, ',', ''), '0'), ',') . " NM";
@@ -232,7 +232,7 @@ function printHelp()
     print "-d                       | --radar-data (path of radar_data.rbk, default ./spain.tsk)" . PHP_EOL;
     print "-s single|min,max,step   | --steps min,max,step (in FL) default (1,400,1) or calculate only single FL" . PHP_EOL;
     print "-c                       | --cone (activa cálculo del cono de silencio)" . PHP_EOL;
-    print "                         | --geopotential (experimental: cada FL es una altura geopotencial y se calcula a su altura geométrica, como PREDICT; escribe en los mismos directorios, usa -O para separarlo)" . PHP_EOL;
+    print "                         | --geopotential (experimental: cada FL es una altitud geopotencial ISA y se calcula a su altitud geométrica, como PREDICT; escribe en los mismos directorios, usa -O para separarlo)" . PHP_EOL;
     print "-z                       | --disable-kmz (desactiva kmz y genera kml)" . PHP_EOL;
     print "-O dir                   | --output-dir dir (directorio de salida, con MONO/ y MULTI/ dentro; por defecto ./RESULTADOS)" . PHP_EOL;
     print "                         | --min-altitude[=K] (con un barrido -s: mapa con el nivel más bajo con cobertura de cada punto, por radar y, con -2, por conjunto con al menos K radares; K = 1 por defecto)" . PHP_EOL;
@@ -327,7 +327,7 @@ function programaPrincipal(array $config)
                 break;
             case 'geopotential':
                 $config['geopotencial'] = true;
-                logger(" I> Alturas de nivel geopotenciales activadas (experimental): FL300 = 9.157 m en vez de 9.144 m");
+                logger(" I> FL como altitud geopotencial ISA, convertida a geométrica (experimental): FL300 = 9.157 m en vez de 9.144 m");
                 break;
             case 'max-range':
             case 'm':

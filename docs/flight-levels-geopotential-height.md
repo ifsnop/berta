@@ -1,15 +1,22 @@
-# Flight levels, geopotential height and geometric height
+# Flight levels, geopotential height, EGM96 and WGS84
 
 This document explains what height a flight level (FL) stands for, how PREDICT turns it into the geometric
-height its line-of-sight geometry needs, and what BERTA does instead. It is written so that any
+height its line-of-sight geometry needs, how that height relates to the EGM96 and WGS84 vertical references,
+and what BERTA does instead. It is written so that any
 implementation of BERTA (PHP, MATLAB, …) can reproduce either convention and know how far apart they are.
 
-Sources: `docs/SASSC-PREDICT-SRS-ALG-MISC.md` (section 4.2 and annex A, "EGM96 and Flight Level height
-conversion") and the ICAO Standard Atmosphere (Doc 7488).
+Sources: `docs/SASSC-PREDICT-SRS-ALG-MISC.md` (sections 4.2 and 4.3, annex A, "EGM96 and Flight Level height
+conversion"), `docs/SASSC-PREDICT-SRS-ALG-LOS.md` (vertical reference of the screening output) and the ICAO
+Standard Atmosphere (Doc 7488).
+
+*Terminology.* In aeronautical usage, *altitude* is measured from mean sea level and *height* from another
+datum, usually the ground. Meteorology and the PREDICT specification say *geopotential height* for what ICAO
+calls *geopotential altitude*. In this document both mean a value above mean sea level. BERTA's Spanish
+messages say *altitud*.
 
 ## 1. Two kinds of height
 
-**Geometric height** `h` is the distance above mean sea level (the EGM96 geoid), in metres, as a tape
+**Geometric height** `h` is the distance above mean sea level (the EGM96 geoid, section 3), in metres, as a tape
 measure would give it. Terrain heights, the heights in PREDICT screening files and every coordinate BERTA
 works with (flight-level circle, profile crossings, radio horizon) are geometric.
 
@@ -51,7 +58,71 @@ standard QNH. QNH corrections make aeronautical sense at low levels near the gro
 at high levels and do not help when comparing coverages. The geopotential-to-geometric conversion applies
 **with standard QNH too**: it is part of what a flight level means, not a weather correction.
 
-## 3. What BERTA does
+## 3. Vertical references: EGM96 and WGS84
+
+The geometric height `h` of section 1 needs a zero. There are two in use, and they differ by tens of metres.
+
+- **WGS84 ellipsoidal height** `h_WGS84` is measured from the WGS84 ellipsoid, a smooth mathematical surface.
+  GNSS receivers give this height.
+- **EGM96 height** `h_EGM96` is measured from the EGM96 geoid. The geoid is the surface of constant
+  gravitational potential that matches mean sea level over the open sea. This is the "altitude above mean
+  sea level" of maps, terrain models (DTED) and aviation.
+
+The **geoid undulation** `N(lat, lon)` relates them:
+
+```
+h_WGS84 = h_EGM96 + N
+```
+
+`N` lies between about −105 m and +85 m worldwide. In Spain it is about +50 m, because the geoid is above the
+ellipsoid there.
+
+**Why a flight level belongs to EGM96.** The geoid is a surface of constant geopotential: it is where
+geopotential height is zero. The Standard Atmosphere measures from mean sea level, so the geometric height
+that comes out of a flight level, `h = r·H/(r − H)`, is an EGM96 height. That is why PREDICT names the result
+of Equation 4-13 "EGM96 height". Reaching WGS84 takes one more step that is independent of the atmosphere:
+
+```
+FL ──× 100 × 0.3048──▶ H        geopotential altitude (ISA, standard QNH)
+   ──h = r·H/(r − H)──▶ h_EGM96  geometric altitude above mean sea level
+   ──+ N(lat, lon)────▶ h_WGS84  height above the ellipsoid
+```
+
+The first two steps are the same everywhere. The third depends on position. A flight level is a single
+surface of constant `h_EGM96`, but its `h_WGS84` follows the undulation of the geoid.
+
+**Where each height lives**
+
+| Height | PREDICT | BERTA |
+|---|---|---|
+| FL / geopotential `H` | User input. Converted with Equations 4-3 and 4-13 | Input (`-s`). By default `H` is used as if it were `h_EGM96`; `--geopotential` converts it |
+| `h_EGM96` | DTED terrain and AMXS obstacles as read. Screening files with `HeightReference EGM96` (tower, terrain, every node) | Every height it computes with: radar and terrain, screening nodes, flight-level circle, cone of silence, KML altitudes |
+| `h_WGS84` | Internal line-of-sight profile and coverage results ("m above WGS84"). Some outputs, such as the minimum visible height of the Mode-S map grid | Never used for heights. Only latitude and longitude are WGS84 |
+
+- PREDICT works internally in WGS84. When it writes an EGM96 screening, it converts each node with the
+  undulation **at that node** (`docs/predict-screening-geometry.md`, section 5). For this it interpolates
+  `N` bilinearly on a 15'×15' grid. The worst-case error is 1.25 m, and it is under 0.45 m in 99 % of cases
+  (SRS-ALG-MISC 4.3).
+- BERTA never needs `N`. Everything it compares is EGM96: the screening heights and the flight level.
+  It accepts only `HeightReference EGM96` files. A WGS84 screening would put every height about 50 m too
+  high in Spain, so BERTA stops with an error.
+- KML coordinates with `altitudeMode` `absolute` are altitudes above sea level. Google Earth takes sea level
+  to be the EGM96 geoid, so BERTA's KML altitudes are written in the reference Google Earth expects.
+
+**Orders of magnitude in Spain**
+
+| Effect | Size |
+|---|---|
+| EGM96 vs WGS84 (undulation `N`) | about 50 m everywhere |
+| Geopotential vs geometric (the `--geopotential` option) | 0 m at FL000, 1.5 m at FL100, 23 m at FL400 |
+| PREDICT's geoid interpolation | under 0.45 m (99 %), at most 1.25 m |
+
+Mixing up the two vertical references is the largest error of the three, which is why BERTA rejects WGS84
+screening files. The geopotential convention comes next, and only at high levels. The geoid interpolation is
+the smallest, but at 0–5 ft it is the only candidate left for the ~0.9 m target-height margin seen against
+PREDICT (`tests/README.md`).
+
+## 4. What BERTA does
 
 BERTA uses the geopotential value directly as a geometric height:
 
@@ -78,7 +149,7 @@ So BERTA puts every flight level slightly **lower** than PREDICT does:
 | FL350 | 10,668.00 m | 10,685.93 m | 17.93 m |
 | FL400 | 12,192.00 m | 12,215.43 m | 23.43 m |
 
-## 4. How much it changes a coverage
+## 5. How much it changes a coverage
 
 A slightly lower target is seen slightly less far, but only where the edge is set by the radio horizon or by
 a terrain shadow. Where the edge is set by the radar's maximum range, nothing changes. Over the sea, the range
@@ -98,7 +169,7 @@ west):
 - It is a difference of convention more than an error. BERTA's default stays as it is. The experimental
   option `--geopotential` uses PREDICT's convention.
 
-## 5. The `--geopotential` option (experimental)
+## 6. The `--geopotential` option (experimental)
 
 - `alturaNivelMetros()` in `inc.auxiliares.php` is the single place where a flight level becomes metres.
   `calculosFL()`, the KML altitudes, `KML_formato_nivel()` and the minimum altitude map labels all use it.
@@ -108,12 +179,16 @@ west):
   valid. The multi-radar cache needs no change, because its key already includes the polygons.
 - `-j` passes the option to every worker (`argumentosTrabajador()` in `inc.paralelo.php`).
 - Results go to the usual directories; use `-O` to keep them apart from a default run.
+- The KML options say «FL como altitud geopotencial ISA, convertida a geométrica (experimental)», and the
+  document name ends in `· geopotencial`. The coordinate altitudes are always geometric `h_EGM96`.
 - Checked by item O11 of `tests/verify_fixes.php`.
 
-## 6. Summary for implementers
+## 7. Summary for implementers
 
 - To match PREDICT, compute the target height of a flight level as
   `h = r·H/(r − H)` with `H = FL·100·0.3048` and `r = 6,356,766 m`, using standard QNH.
 - To match BERTA's default, use `h = FL·100·0.3048`.
+- Either way, `h` is an EGM96 height (above mean sea level). Compare it with EGM96 terrain and screening
+  heights. Add the geoid undulation `N` only if a WGS84 height is needed.
 - Use the same `h` everywhere: the flight-level circle, the cone of silence radius (`h − h_radar`), the KML
   altitudes and the labels. A cache keyed on the flight level must also record which convention produced it.
