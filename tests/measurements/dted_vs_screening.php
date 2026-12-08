@@ -21,19 +21,28 @@
  *     ángulos de los v2 tienen 6 decimales y quedan hasta ±4 m fuera; en pendiente eso son metros de altura.
  * El desglose por pendiente usa el DTED a ±15 m a lo largo del radial.
  *
- * Resultado (2026-12-08), sólo con aspontes: es el único screening generado con la versión actual de PREDICT y
- * con este terreno. Los demás no sirven de referencia, aunque encajen.
- *   - «2>1>0 area+grid» da mediana 0,03 m, p90 0,14 m, un 98 % de nodos a menos de 1 m y ningún sesgo. Leído
- *     como Point, la mediana es 2,0 m y crece con la pendiente.
- *   - Una búsqueda del desplazamiento en pasos de 0,05″ da exactamente medio poste (+0,50″ lat, −0,50″ lon), con
- *     nodos a menos de 20 km y con todos. Con un solo radar, ese desplazamiento no se distingue de un error de
- *     15 m en su posición. Pero sale justo medio poste en segundos de arco, y la posición de la cabecera coincide
- *     con la del .rdb.
- *   - Ninguna regla de interpolación sobre los postes nominales baja de 2 m, y el terreno por celdas (3.2.5.3),
- *     con el poste en cualquier esquina o en el centro, no baja de 1,1 m. DTED1 y DTED0 tienen sesgos de +5,8 y
- *     +7,8 m: PREDICT usó DTED2.
+ * Resultado (2026-12-08), con los tres screenings generados con la versión actual de PREDICT y con este terreno:
+ * aspontes_EGM96_k, sesolles_EGM96_k y paracuellos1_EGM96_k. Los demás no sirven de referencia, aunque encajen.
  *
- * Uso: php tests/measurements/dted_vs_screening.php [radar1,radar2,...] 2>/dev/null   (por defecto aspontes)
+ *                    Point (norma)          area+grid
+ *                    sesgo  med    p90      sesgo  med    p90    <=1 m
+ *   aspontes         +0,20  1,97   5,60     0,00   0,03   0,14   98,1 %
+ *   sesolles         -0,85  1,56   7,03     0,00   0,03   0,11   97,8 %
+ *   paracuellos1     -0,51  0,71   3,91     0,00   0,02   0,10   99,0 %
+ *
+ *   - La búsqueda del desplazamiento en pasos de 0,05″ da en los tres radares, con nodos a menos de 20 km y con
+ *     todos, exactamente +0,50″ lat y −0,50″ lon. En metros son 15,4 m al norte y 11,2, 11,5 y 11,7 m al oeste:
+ *     medio poste por el coseno de cada latitud. Un error en la posición del radar daría un desplazamiento
+ *     distinto en cada uno; es la malla.
+ *   - Colocación de los nodos (nodos a más de 50 km): un factor de escala en la distancia (±20 a ±200 ppm) o un
+ *     giro de acimut (±1 a ±5 milésimas de grado) empeoran la mediana en los tres; el mínimo está en 0. k·R_dir
+ *     y destino() no necesitan corrección.
+ *   - Ninguna regla de interpolación sobre los postes nominales baja de 2 m (aspontes), y el terreno por celdas
+ *     (3.2.5.3) no baja de 1,1 m. DTED1 y DTED0 tienen sesgos de +3 a +6 m y de +8 a +12 m: PREDICT usó DTED2.
+ *   - Lo que queda (p99 1-1,6 m, casi todo en pendientes de más del 20 %) es el redondeo de los ángulos a
+ *     6 decimales (±4 m a lo largo del radial) y de las alturas a 1 decimal.
+ *
+ * Uso: php tests/measurements/dted_vs_screening.php [radar1,radar2,...] 2>/dev/null   (por defecto aspontes,sesolles,paracuellos1)
  *      BERTA_DTED=/ruta (por defecto /mnt/geo/10_COPERNICUS, con level{0,1,2}/srtm.dt{N}/dted/W004/N40.dt{N})
  */
 require __DIR__ . '/bootstrap.php';
@@ -89,8 +98,8 @@ function compare(TileSet $set, array $lat, array $lon, array $h): array
     return [$diffs, $nulls];
 }
 
-// sólo aspontes está generado con la versión actual de PREDICT y con este terreno
-$names = explode(',', $argv[1] ?? 'aspontes');
+// los únicos screenings generados con la versión actual de PREDICT y con este terreno
+$names = explode(',', $argv[1] ?? 'aspontes,sesolles,paracuellos1');
 foreach ($names as $name) {
     $t0 = microtime(true);
     $r = loadRadar($name);
