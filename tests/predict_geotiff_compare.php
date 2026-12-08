@@ -345,10 +345,61 @@ function gt_berta_kml_altura(string $root, string $radar, float $pies, string $k
     return 0 === $rc && is_file($kml);
 }
 
-/** Nombre del caso: «FL010» o, con height_ft, «3 ft». */
+/** Nombre del caso: «FL010», con height_ft «3 ft» y en los de bandas AGL el GeoTIFF. */
 function gt_case_label(array $case): string
 {
+    if (gt_is_agl_bands($case)) return 'AGL ' . $case['geotiff'];
     return isset($case['height_ft']) ? "{$case['height_ft']} ft" : sprintf('FL%03d', $case['fl']);
+}
+
+/** ¿Es un caso de mapa 2.5D de altura mínima sobre el terreno («type": "agl_bands")? */
+function gt_is_agl_bands(array $case): bool
+{
+    return ($case['type'] ?? null) === 'agl_bands';
+}
+
+/**
+ * Cuentas de los casos de bandas AGL de un radar con el código de $root (tests/predict/berta_agl_bandas.php), en
+ * una sola llamada para que compartan el perfil de terreno: [geotiff => ['mar' => [n, misma, una], 'tierra' =>
+ * ...]]. Devuelve null si no hay DTED (BERTA_DTED) y false si el script falla.
+ */
+function gt_agl_bands_counts(string $root, string $radar, array $cases): array|false|null
+{
+    $args = '';
+    foreach ($cases as $c) $args .= ' ' . escapeshellarg(__DIR__ . "/predict/{$c['geotiff']}:" . ($c['step_m'] ?? 500) . ':' . ($c['max_km'] ?? 470));
+    $cmd = 'BERTA_WORK=' . escapeshellarg($root) . ' ' . escapeshellarg(PHP_BINARY) . ' ' .
+        escapeshellarg(__DIR__ . '/predict/berta_agl_bandas.php') . ' ' . escapeshellarg($radar) . $args . ' 2>/dev/null';
+    exec($cmd, $out, $rc);
+    if (3 === $rc) return null;
+    $r = 0 === $rc ? json_decode(implode('', $out), true) : null;
+    return is_array($r) ? $r : false;
+}
+
+/** Incumplimientos de un caso de bandas AGL (umbrales min_same y min_within_one por "sea" y "land"). */
+function gt_agl_bands_failures(array $counts, array $case): array
+{
+    $f = [];
+    foreach (['sea' => 'mar', 'land' => 'tierra'] as $zona => $clave) {
+        $c = $counts[$clave] ?? ['n' => 0];
+        if (!isset($case['min_same'][$zona])) continue;
+        if ($c['n'] < 1000) { $f[] = "$zona: only {$c['n']} samples"; continue; }
+        foreach (['min_same' => 'misma', 'min_within_one' => 'una'] as $umbral => $k) {
+            $v = $c[$k] / $c['n'];
+            if (isset($case[$umbral][$zona]) && $v < $case[$umbral][$zona]) $f[] = sprintf('%s %s %.4f < %.4f', $zona, $umbral === 'min_same' ? 'same band' : 'within one band', $v, $case[$umbral][$zona]);
+        }
+    }
+    return $f;
+}
+
+/** Una línea con las cuentas de un caso de bandas AGL. */
+function gt_agl_bands_summary(array $counts): string
+{
+    $p = [];
+    foreach (['sea' => 'mar', 'land' => 'tierra'] as $zona => $clave) {
+        $c = $counts[$clave] ?? ['n' => 0];
+        if ($c['n'] > 0) $p[] = sprintf('%s same band %.4f, within one %.4f (%d)', $zona, $c['misma'] / $c['n'], $c['una'] / $c['n'], $c['n']);
+    }
+    return implode('; ', $p);
 }
 
 /** Posición del radar (grados) desde su .rdb. */
@@ -378,7 +429,22 @@ if (PHP_SAPI === 'cli' && isset($_SERVER['SCRIPT_FILENAME']) && realpath($_SERVE
     $root = realpath($o['root'] ?? dirname(__DIR__));
     $tmp = $o['tmp'] ?? __DIR__ . '/.tmp/predict';
     $fail = 0;
+    $agl = [];
+    foreach (gt_cases() as $case) if (gt_is_agl_bands($case)) $agl[$case['radar']][] = $case;
+    foreach ($agl as $radar => $casos) {
+        $cuentas = gt_agl_bands_counts($root, $radar, $casos);
+        foreach ($casos as $case) {
+            $label = gt_case_label($case);
+            if (null === $cuentas) { printf("skip %s %s: no DTED (BERTA_DTED)\n", $radar, $label); continue; }
+            $c = $cuentas[basename($case['geotiff'])] ?? null;
+            if (false === $cuentas || null === $c) { printf("FAIL %s %s: berta_agl_bandas.php failed\n", $radar, $label); $fail++; continue; }
+            $f = gt_agl_bands_failures($c, $case);
+            printf("%s %s %s: %s%s\n", $f ? 'FAIL' : 'ok  ', $radar, $label, gt_agl_bands_summary($c), $f ? ' -- ' . implode('; ', $f) : '');
+            if ($f) $fail++;
+        }
+    }
     foreach (gt_cases() as $case) {
+        if (gt_is_agl_bands($case)) continue;
         $label = gt_case_label($case);
         $ws = "$tmp/{$case['radar']}-" . str_replace(' ', '', $label);
         if (is_dir($ws)) exec('rm -rf ' . escapeshellarg($ws));

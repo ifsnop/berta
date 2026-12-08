@@ -47,6 +47,20 @@ php tests/predict_geotiff_compare.php --tif X.tif --kml Y.kml [--lat L --lon L] 
   - aspontes a 500 ft (FL005), con coincidencia 99,93 %, IoU 99,56 % y desplazamiento (0, 0). Usa los umbrales
     por defecto, como sesolles: el 93 % de las diferencias está a un píxel (525 m) o menos del borde. El margen
     de ~0,9 m de los casos de 0, 3 y 5 ft solo alargaría aquí el borde del mar unos 150 m, menos de un píxel.
+  - sesolles AGL (`"type": "agl_bands"`): dos mapas «2.5D» de PREDICT con la altura mínima sobre el terreno a
+    la que se ve un blanco, en 20 colores de bandas de 500 ft (152,4 m) de 0 a 10.000 ft. El negro (sin
+    visibilidad, por encima de 10.000 ft o altura ligeramente negativa) no cuenta. `predict/berta_agl_bandas.php`
+    muestrea cada radial, interpola la holgura V − T de `perfil_agl()` y compara su banda con el color del
+    píxel, por separado en mar y tierra (`min_same` y `min_within_one`, con claves `sea` y `land`). Necesita el
+    DTED de PREDICT (`BERTA_DTED`, por defecto `/mnt/geo/10_COPERNICUS`): sin él, estos casos se saltan.
+    - `sesolles-AGL.tiff`: CRSA de resolución level 0 (celdas de 900 m) y píxeles de 1.153 m. En el mar, la
+      misma banda en el 91,7 % de los puntos y ±1 banda en el 99,4 %. En tierra, 59,8 % y 93,1 %: cada celda
+      guarda el máximo de la altura mínima visible en 900 m, y en montaña PREDICT tiene una mediana de 2 bandas
+      distintas en cada 3×3 píxeles. Este mapa solo comprueba bien la geometría sobre el mar.
+    - `sesolles-AGL-zoom.tiff`: unos 25 km alrededor del radar (Montseny) con píxeles de 64 m, muestreado cada
+      30 m. En tierra, la misma banda en el 96,4 % de los puntos y siempre dentro de ±1 banda. Las fronteras
+      entre bandas caen a 2–4 m de las nominales, y el 80 % de los fallos está a menos de 10 m de una frontera.
+      Con el umbral de tierra en 0,962 detecta el DTED leído sin el desplazamiento de medio poste (0,9602).
 - Las referencias se exportan siempre con QNH estándar (1013,25 hPa). BERTA no modela el QNH: a niveles bajos
   tiene sentido aeronáutico, pero no para comparar coberturas.
 - Formatos admitidos: RGB de 8 bits, en teselas o franjas, sin compresión o con deflate; proyección estereográfica

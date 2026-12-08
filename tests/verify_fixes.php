@@ -1069,7 +1069,22 @@ function check_R1(): array {
     global $ROOT;
     require_once __DIR__ . '/predict_geotiff_compare.php';
     $ok = []; $bad = [];
+    $agl = [];
+    foreach (gt_cases() as $case) if (gt_is_agl_bands($case)) $agl[$case['radar']][] = $case;
+    foreach ($agl as $radar => $casos) { // mapas 2.5D de altura mínima sobre el terreno: tests/predict/berta_agl_bandas.php
+        $cuentas = gt_agl_bands_counts($ROOT, $radar, $casos);
+        foreach ($casos as $case) {
+            $label = gt_case_label($case);
+            if (null === $cuentas) { $ok[] = "$radar $label skipped (no DTED, set BERTA_DTED)"; continue; }
+            $c = $cuentas[basename($case['geotiff'])] ?? null;
+            if (false === $cuentas || null === $c) { $bad[] = "$radar $label: berta_agl_bandas.php failed"; continue; }
+            $f = gt_agl_bands_failures($c, $case);
+            $line = "$radar $label " . gt_agl_bands_summary($c);
+            if ($f) $bad[] = $line . ' -- ' . implode('; ', $f); else $ok[] = $line;
+        }
+    }
     foreach (gt_cases() as $case) {
+        if (gt_is_agl_bands($case)) continue;
         $label = gt_case_label($case);
         $ws = workspace('R1-' . $case['radar'] . '-' . str_replace(' ', '', $label));
         $tmp = "$ws/r1.kml";
