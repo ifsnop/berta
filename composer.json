@@ -5,6 +5,6 @@
     },
     "require" : {
         "ifsnop/martinez-rueda-php": "^3.0",
-        "ifsnop/dted-php": "^1.0"
+        "ifsnop/dted-php": "^1.1"
     }
 }

@@ -4,20 +4,20 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "dae5f86c2585f9ce57305a895e317772",
+    "content-hash": "62d5c65e39e4cbee645bc44ef0f141c7",
     "packages": [
         {
             "name": "ifsnop/dted-php",
-            "version": "v1.0.0",
+            "version": "v1.1.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/ifsnop/dted-php.git",
-                "reference": "a8305fb8069d359a34eb8f923f57db31faa9ce6e"
+                "reference": "406e037948d3a0877e82f91723cdf6baca2db856"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/ifsnop/dted-php/zipball/a8305fb8069d359a34eb8f923f57db31faa9ce6e",
-                "reference": "a8305fb8069d359a34eb8f923f57db31faa9ce6e",
+                "url": "https://api.github.com/repos/ifsnop/dted-php/zipball/406e037948d3a0877e82f91723cdf6baca2db856",
+                "reference": "406e037948d3a0877e82f91723cdf6baca2db856",
                 "shasum": ""
             },
             "require": {
@@ -50,10 +50,10 @@
             ],
             "support": {
                 "issues": "https://github.com/ifsnop/dted-php/issues",
-                "source": "https://github.com/ifsnop/dted-php/tree/v1.0.0"
+                "source": "https://github.com/ifsnop/dted-php/tree/v1.1.0"
             },
-            "time": "2026-12-08T07:37:30+00:00",
-            "published-time": "2026-12-08T07:44:47+00:00"
+            "time": "2026-12-08T08:07:45+00:00",
+            "published-time": "2026-12-08T08:08:07+00:00"
         },
         {
             "name": "ifsnop/martinez-rueda-php",
