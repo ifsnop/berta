@@ -38,13 +38,64 @@ function usarAlturaGeopotencial(?bool $activar = null): bool
 }
 
 /**
- * Altura en metros sobre el nivel del mar a la que BERTA calcula un nivel de vuelo.
- * Por defecto FL · 100 · 0,3048. Con --geopotential (experimental), ese valor es la altura geopotencial H del
- * nivel con QNH estándar y se devuelve la geométrica h = r·H / (r − H), r = 6.356.766 m, como hace PREDICT
- * (SRS-ALG-MISC 4.2). Ver docs/flight-levels-geopotential-height.md.
+ * Niveles AGL para todo el proceso (--agl): cada nivel de -s es una altura en pies sobre el terreno en vez de
+ * un FL. Sin argumento la consulta; con argumento la fija (una vez, al leer las opciones). Por defecto false.
+ */
+function usarNivelesAGL(?bool $activar = null): bool
+{
+    static $agl = false;
+    if (null !== $activar) {
+        $agl = $activar;
+    }
+    return $agl;
+}
+
+/**
+ * Código de un nivel para directorios y ficheros: "005" (FL005) o, con --agl, "AGL00500ft" (500 ft AGL).
+ */
+function codigoNivel(int $nivel): string
+{
+    return usarNivelesAGL() ? "AGL" . str_pad((string) $nivel, 5, "0", STR_PAD_LEFT) . "ft"
+        : str_pad((string) $nivel, 3, "0", STR_PAD_LEFT);
+}
+
+/**
+ * Nombre de un nivel para ficheros y registro: "FL005" o, con --agl, "AGL00500ft".
+ */
+function nombreNivel(int $nivel): string
+{
+    return usarNivelesAGL() ? codigoNivel($nivel) : "FL" . codigoNivel($nivel);
+}
+
+/**
+ * Nombre de un nivel para leer: "FL005" o, con --agl, "500 ft AGL".
+ */
+function textoNivel(int $nivel): string
+{
+    return usarNivelesAGL() ? number_format($nivel, 0, ',', '.') . " ft AGL" : nombreNivel($nivel);
+}
+
+/**
+ * altitudeMode de los polígonos KML: pegados al suelo para los FL; con --agl, a la altura del nivel sobre el
+ * terreno (relativeToGround), con la altura en metros de alturaNivelMetros() en cada vértice.
+ */
+function modoAltitudKML(): string
+{
+    return usarNivelesAGL() ? "relativeToGround" : "clampToGround";
+}
+
+/**
+ * Altura en metros a la que BERTA calcula un nivel.
+ * Por defecto, sobre el nivel del mar: FL · 100 · 0,3048. Con --geopotential (experimental), ese valor es la
+ * altura geopotencial H del nivel con QNH estándar y se devuelve la geométrica h = r·H / (r − H), r = 6.356.766 m,
+ * como hace PREDICT (SRS-ALG-MISC 4.2). Ver docs/flight-levels-geopotential-height.md.
+ * Con --agl el nivel está en pies y la altura es sobre el terreno: pies · 0,3048.
  */
 function alturaNivelMetros(float $fl): float
 {
+    if (usarNivelesAGL()) {
+        return $fl * BERTA_FEET_TO_METERS;
+    }
     $h = $fl * 100.0 * BERTA_FEET_TO_METERS;
     return usarAlturaGeopotencial() ? BERTA_RADIO_GEOPOTENCIAL * $h / (BERTA_RADIO_GEOPOTENCIAL - $h) : $h;
 }
@@ -58,12 +109,13 @@ function alturaNivelMetros(float $fl): float
  * @param array $radar datos del sensor tal y como los devuelve parseRBKFile()
  * @param bool $cono true si se calcula el cono de silencio (-c)
  * @param bool $geopotencial true con --geopotential (FL como altitud geopotencial ISA, experimental)
+ * @param ?string $dted con --agl, la raíz del DTED (su ruta entra en la firma; su contenido, no: son 14 GB)
  * @return string firma sha1
  */
-function firmaCacheMono(array $radar, bool $cono, bool $geopotencial = false): string
+function firmaCacheMono(array $radar, bool $cono, bool $geopotencial = false, ?string $dted = null): string
 {
     static $firmas = array();
-    $clave = $radar['radar'] . '|' . ($cono ? 'cono' : 'sin-cono') . '|' . ($geopotencial ? 'geo' : 'fl');
+    $clave = $radar['radar'] . '|' . ($cono ? 'cono' : 'sin-cono') . '|' . ($geopotencial ? 'geo' : 'fl') . '|' . ($dted ?? '');
     if (!isset($firmas[$clave])) {
         $rdb = isset($radar['fichero_rdb']) ? @sha1_file($radar['fichero_rdb']) : false;
         $scr = isset($radar['screening']) ? @sha1_file($radar['screening']) : false;
@@ -71,6 +123,10 @@ function firmaCacheMono(array $radar, bool $cono, bool $geopotencial = false): s
         // sólo se añade con --geopotential: así las firmas (y las cachés) sin la opción no cambian
         if ($geopotencial) {
             $partes[] = 'geopotencial';
+        }
+        // ídem con --agl: el cálculo AGL tiene su propia versión y depende del DTED que se use
+        if (null !== $dted) {
+            array_push($partes, 'agl', BERTA_VERSION_AGL, realpath($dted) ?: $dted);
         }
         $firmas[$clave] = sha1(implode('|', $partes));
     }

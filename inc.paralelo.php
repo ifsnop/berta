@@ -21,6 +21,10 @@ declare(strict_types=1);
 const BERTA_MARCA_NIVEL_TERMINADO = "BERTA-NIVEL-TERMINADO";
 /** Memoria aproximada de un proceso por cada radar (multiradar con 10 radares: unos 560 MB), para -j auto. */
 const BERTA_MEMORIA_POR_RADAR = 60 * 1024 * 1024;
+/** Con --agl, además: el perfil de terreno de cada radar (unos 300 MB con 720 acimuts y 250 NM)... */
+const BERTA_MEMORIA_AGL_POR_RADAR = 300 * 1024 * 1024;
+/** ...y las hojas DTED abiertas, compartidas por todos los radares del proceso (24 hojas DTED2). */
+const BERTA_MEMORIA_AGL_DTED = 650 * 1024 * 1024;
 /** Segundos sin que termine ningún nivel antes de que el coordinador de -j diga a qué procesos espera (y cada cuánto). */
 const BERTA_AVISO_ESPERA_SEGUNDOS = 60.0;
 
@@ -108,9 +112,9 @@ function memoriaDisponible(): ?int
 
 /**
  * Procesos para -j auto: tantos como núcleos, sin pasar del número de niveles ni de lo que cabe en el 80 % de la
- * memoria disponible (BERTA_MEMORIA_POR_RADAR por radar y proceso).
+ * memoria disponible (BERTA_MEMORIA_POR_RADAR por radar y proceso, y lo que añade --agl).
  */
-function trabajadoresAuto(int $radares, int $niveles): int
+function trabajadoresAuto(int $radares, int $niveles, bool $agl = false): int
 {
     $nucleos = numeroNucleos();
     $n = min($nucleos, max(1, $niveles));
@@ -118,6 +122,9 @@ function trabajadoresAuto(int $radares, int $niveles): int
     $detalle = "{$nucleos} núcleos";
     if (null !== $libre) {
         $porProceso = max(150 * 1024 * 1024, $radares * BERTA_MEMORIA_POR_RADAR);
+        if ($agl) {
+            $porProceso += $radares * BERTA_MEMORIA_AGL_POR_RADAR + BERTA_MEMORIA_AGL_DTED;
+        }
         $n = min($n, max(1, intdiv((int) ($libre * 0.8), $porProceso)));
         $detalle .= ", " . sprintf('%.1f', $libre / 1024 ** 3) . " GB de memoria libre, ~" .
             round($porProceso / 1024 ** 2) . " MB por proceso";
@@ -137,6 +144,7 @@ function argumentosTrabajador(array $config, int $min, int $max, int $paso, int 
     if ($config['force']) $args[] = '-f';
     if ($config['cone']) $args[] = '-c';
     if ($config['geopotencial']) $args[] = '--geopotential';
+    if ($config['agl']) array_push($args, '--agl', '--dted', (string) $config['dted']);
     if ($config['disable-kmz']) $args[] = '-z';
     array_push($args, '-O', $config['path']['resultados']);
     if ($config['altitud-minima'] >= 1) $args[] = "--min-altitude={$config['altitud-minima']}";
@@ -186,7 +194,7 @@ final class ProgresoNiveles
         $transcurrido = $ahora - $this->inicio;
         $quedan = $this->total - $this->hechos;
         $resto = ($quedan > 0) ? ", quedan ~" . formatoDuracion($transcurrido / $this->hechos * $quedan) : "";
-        logger(" I> Progreso: {$this->hechos}/{$this->total} niveles (último FL" . str_pad((string) $fl, 3, "0", STR_PAD_LEFT) .
+        logger(" I> Progreso: {$this->hechos}/{$this->total} niveles (último " . textoNivel($fl) .
             "), " . formatoDuracion($transcurrido) . $resto);
     }
 
@@ -283,7 +291,7 @@ function ejecutarEnParalelo(array $config, string $script, int $n): int
         foreach ($procesos as $k => $p) {
             if (null !== $p['codigo']) continue;
             $pendientes = count(array_diff($p['niveles'], $p['terminados']));
-            $donde = (null === $p['nivel']) ? "arrancando" : "FL" . str_pad((string) $p['nivel'], 3, "0", STR_PAD_LEFT) .
+            $donde = (null === $p['nivel']) ? "arrancando" : textoNivel((int) $p['nivel']) .
                 (null === $p['sensor'] ? "" : ", sensor {$p['sensor']}");
             $ultimo = trim(preg_replace('/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}/', '', $p['ultimo']));
             logger(" I> Esperando al proceso {$k}/{$n} ({$pendientes} niveles pendientes): {$donde}; último mensaje hace " .

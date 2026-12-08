@@ -30,6 +30,7 @@ require_once('inc.leyenda.php');
 require_once('inc.multiCalculos.php');
 require_once('inc.paralelo.php');
 require_once('inc.altitudMinima.php');
+require_once('inc.agl.php');
 require_once('vendor/autoload.php');
 
 use Ifsnop\MartinezRueda as MR;
@@ -52,6 +53,8 @@ $config = array(
     'fl' => array('min' => 1, 'max' => 400, 'step' => 1),
     'cone' => false,
     'geopotencial' => false, // --geopotential (experimental): FL como altitud geopotencial ISA, ver alturaNivelMetros()
+    'agl' => false, // --agl: niveles de -s en pies sobre el terreno, ver inc.agl.php
+    'dted' => getenv('BERTA_DTED') ?: null, // --dted: raíz del DTED de PREDICT (level{0,1,2}/srtm.dt{N}/dted o un árbol DTED)
     'max-range' => -1,
     'force' => false,
     'path' => array(
@@ -231,9 +234,11 @@ function printHelp()
     print "-f                       | --force (ignora cache)" . PHP_EOL;
     print "-l                       | --list (lista radares disponibles)" . PHP_EOL;
     print "-d                       | --radar-data (path of radar_data.rbk, default ./spain.tsk)" . PHP_EOL;
-    print "-s single|min,max,step   | --steps min,max,step (in FL) default (1,400,1) or calculate only single FL" . PHP_EOL;
+    print "-s single|min,max,step   | --steps min,max,step (in FL) default (1,400,1) or calculate only single FL; con --agl, en pies sobre el terreno (obligatorio)" . PHP_EOL;
     print "-c                       | --cone (activa cálculo del cono de silencio)" . PHP_EOL;
     print "                         | --geopotential (experimental: cada FL es una altitud geopotencial ISA y se calcula a su altitud geométrica, como PREDICT; escribe en los mismos directorios, usa -O para separarlo)" . PHP_EOL;
+    print "                         | --agl (cobertura a alturas sobre el terreno: -s en pies AGL, KML relativeToGround; sólo screenings v2; no con --geopotential ni --min-altitude)" . PHP_EOL;
+    print "                         | --dted dir (raíz del DTED de PREDICT para --agl, con level{0,1,2}/srtm.dt{N}/dted o un árbol DTED; por defecto \$BERTA_DTED)" . PHP_EOL;
     print "-z                       | --disable-kmz (desactiva kmz y genera kml)" . PHP_EOL;
     print "-O dir                   | --output-dir dir (directorio de salida, con MONO/ y MULTI/ dentro; por defecto ./RESULTADOS)" . PHP_EOL;
     print "                         | --min-altitude[=K] (con un barrido -s: mapa con el nivel más bajo con cobertura de cada punto, por radar y, con -2, por conjunto con al menos K radares; K = 1 por defecto)" . PHP_EOL;
@@ -261,7 +266,7 @@ function programaPrincipal(array $config)
     $shortopts .= "k:"; // lee directamente un fichero de screening sin usar radar database
     $shortopts .= "j:"; // procesos en paralelo
     $shortopts .= "O:"; // directorio de salida
-    $longopts = array("radar-list:", "max-range:", "monoradar", "multiradar", "unica", "force", "list", "radar-data:", "help", "steps:", "cone", "disable-kmz", "screening-file:", "jobs:", "trabajador:", "output-dir:", "min-altitude::", "palette:", "geopotential");
+    $longopts = array("radar-list:", "max-range:", "monoradar", "multiradar", "unica", "force", "list", "radar-data:", "help", "steps:", "cone", "disable-kmz", "screening-file:", "jobs:", "trabajador:", "output-dir:", "min-altitude::", "palette:", "geopotential", "agl", "dted:");
     // getopt() ignora en silencio las opciones que no conoce y deja de leer en el primer argumento suelto (por
     // ejemplo "-r barajas paracuellos1" sin comillas también descartaba todo lo que venía detrás): se revisa antes
     $problemas = problemasArgumentos(array_slice($_SERVER['argv'] ?? array(), 1), $shortopts, $longopts);
@@ -325,6 +330,17 @@ function programaPrincipal(array $config)
             case 'c':
                 $config['cone'] =  true;
                 logger(" I> Implementando cálculo del cono de silencio en cobertura");
+                break;
+            case 'agl':
+                $config['agl'] = true;
+                logger(" I> Niveles AGL: -s en pies sobre el terreno (DTED de PREDICT)");
+                break;
+            case 'dted':
+                if (!is_string($value) || !is_dir($value)) {
+                    logger(" E> --dted necesita un directorio con el DTED (una sola vez)");
+                    exit(-1);
+                }
+                $config['dted'] = $value;
                 break;
             case 'geopotential':
                 $config['geopotencial'] = true;
@@ -439,6 +455,37 @@ function programaPrincipal(array $config)
     }
 
     usarAlturaGeopotencial($config['geopotencial']); // antes de cualquier cálculo o KML
+    if ($config['agl']) {
+        // -s en pies AGL: sin él se calcularían 400 niveles de 1 a 400 pies (el valor por defecto de los FL)
+        if (!isset($options['s']) && !isset($options['steps'])) {
+            logger(" E> --agl necesita -s con alturas en pies sobre el terreno: -s 500 o -s 100,3000,100");
+            exit(-1);
+        }
+        if ($config['fl']['min'] < 0) {
+            logger(" E> Con --agl, -s son pies sobre el terreno y no pueden ser negativos");
+            exit(-1);
+        }
+        if ($config['geopotencial']) {
+            logger(" E> --agl y --geopotential no se pueden usar juntos: --geopotential cambia la altitud de los FL y con --agl los niveles son alturas sobre el terreno");
+            exit(-1);
+        }
+        if ($config['altitud-minima'] >= 1) {
+            logger(" E> --min-altitude no está disponible todavía con --agl");
+            exit(-1);
+        }
+        if (null === $config['dted']) {
+            logger(" E> --agl necesita el DTED de PREDICT: --dted /ruta o la variable de entorno BERTA_DTED");
+            exit(-1);
+        }
+        try {
+            dtedAGL($config['dted']);
+        } catch (\InvalidArgumentException $e) {
+            logger(" E> No se puede usar el DTED de >{$config['dted']}<: " . $e->getMessage());
+            exit(-1);
+        }
+        logger(" I> DTED de >{$config['dted']}<: " . implode(", ", dted_directorios($config['dted'])));
+    }
+    usarNivelesAGL($config['agl']); // ídem: nombres de nivel, altura de los vértices y altitudeMode del KML
 
     if (!class_exists('ZipArchive')) {
         logger(" I> La clase ZipArchive no está instalda, generación de KMZ desactivada");
@@ -459,7 +506,8 @@ function programaPrincipal(array $config)
         exit(0);
     }
 
-    logger(" I> Pasos configurados (min,max,paso): ({$config['fl']['min']},{$config['fl']['max']},{$config['fl']['step']})");
+    logger(" I> Pasos configurados (min,max,paso): ({$config['fl']['min']},{$config['fl']['max']},{$config['fl']['step']})" .
+        ($config['agl'] ? " pies AGL" : " FL"));
     // comprobamos que todos los sensores solicitados existen
     if (0 == count($config['sensores'])) {
         logger(" E> No se han solicitado sensores para el estudio");
@@ -501,7 +549,7 @@ function programaPrincipal(array $config)
     }
 
     // -j: el coordinador reparte los niveles entre varios procesos de este mismo programa y espera
-    $procesos = ('auto' === $config['jobs']) ? trabajadoresAuto(count($config['sensores']), $niveles) : min($config['jobs'], max(1, $niveles));
+    $procesos = ('auto' === $config['jobs']) ? trabajadoresAuto(count($config['sensores']), $niveles, $config['agl']) : min($config['jobs'], max(1, $niveles));
     if (null === $config['trabajador'] && $procesos > 1) {
         // la ruta con la que se lanzó main.php (__FILE__ resuelve los enlaces simbólicos); los procesos heredan el directorio actual
         $codigo = ejecutarEnParalelo($config, $_SERVER['SCRIPT_FILENAME'] ?? __FILE__, $procesos);
@@ -518,18 +566,18 @@ function programaPrincipal(array $config)
             $progreso->terminado($nivelAnterior);
         }
         $nivelAnterior = $fl;
-        $nivelVuelo = str_pad((string)$fl, 3, "0", STR_PAD_LEFT);
-        logger(" V> Generando nivel de vuelo {$fl}00ft");
+        $nivelVuelo = codigoNivel($fl); // "005" o, con --agl, "AGL00500ft": directorios y fichero multiradar
+        logger(" V> Generando nivel " . KML_formato_nivel($fl));
         foreach ($config['sensores'] as $sensor) {
             logger(" V> Generando sensor {$sensor}");
             $coberturas[$sensor]['polygons'] = false;
             // un fichero por sensor, nivel, cálculo del cono y convención de altura: con y sin -c o --geopotential
             // conviven sin pisarse (M2)
             $cache_file = $config['path']['cache'] . $sensor . DIRECTORY_SEPARATOR .
-                "{$sensor}-FL{$nivelVuelo}" . ($config['cone'] ? "-cono" : "") . ($config['geopotencial'] ? "-geo" : "") . ".json";
+                "{$sensor}-" . nombreNivel($fl) . ($config['cone'] ? "-cono" : "") . ($config['geopotencial'] ? "-geo" : "") . ".json";
             // la caché guarda la firma de los datos con los que se calculó (.rdb, .scr, cono, versión);
             // si no coincide con la actual, se recalcula y se sobrescribe (M3)
-            $firma = firmaCacheMono($infoCoral[$sensor], $config['cone'], $config['geopotencial']);
+            $firma = firmaCacheMono($infoCoral[$sensor], $config['cone'], $config['geopotencial'], $config['agl'] ? $config['dted'] : null);
             logger(" D> Evaluando si leer de la caché {$cache_file}");
             if (false === $config['force']) {
                 if (file_exists($cache_file)) {
@@ -538,7 +586,7 @@ function programaPrincipal(array $config)
                         $coberturas[$sensor]['polygons'] = $cache['poligonos'];
                         logger(" V> Leyendo caché del fichero >{$cache_file}<");
                         if (false === $coberturas[$sensor]['polygons']) {
-                            logger(" D> La caché no contenía datos, no hay cobertura en FL{$nivelVuelo} para {$sensor}");
+                            logger(" D> La caché no contenía datos, no hay cobertura en " . textoNivel($fl) . " para {$sensor}");
                             continue;
                         }
                     } else {
@@ -569,7 +617,9 @@ function programaPrincipal(array $config)
                     logger(" V> Información del terreno procesada (" . round(microtime(true) - $timer, 3) . "s)");
                 }
 
-                $coberturas[$sensor]['polygons'] = calculosFL($coberturas[$sensor]['terreno'], $fl, $nivelVuelo, $config['cone']);
+                $coberturas[$sensor]['polygons'] = $config['agl']
+                    ? calculosNivelAGL($coberturas[$sensor]['terreno'], $fl, $config['cone'])
+                    : calculosFL($coberturas[$sensor]['terreno'], $fl, $nivelVuelo, $config['cone']);
 
                 if (-1 == $config['max-range']) {
                     logger(" V> Guardando caché para el sensor >{$sensor}< en >{$cache_file}<");
@@ -591,7 +641,7 @@ function programaPrincipal(array $config)
             // Un nivel sin cobertura no genera KML, esté por encima o por debajo del radar. Cubre también
             // cachés antiguas con [] o [[]] y una caché ilegible (json_decode devuelve null).
             if (!tieneCobertura($coberturas[$sensor]['polygons'])) {
-                logger(" N> Sin cobertura para el sensor >{$sensor}< en FL{$nivelVuelo}, no se genera KML");
+                logger(" N> Sin cobertura para el sensor >{$sensor}< en " . textoNivel($fl) . ", no se genera KML");
                 $coberturas[$sensor]['polygons'] = false;
                 continue;
             }
@@ -609,7 +659,7 @@ function programaPrincipal(array $config)
                     "Área" => KML_formato_km2(areaElipsoideKm2($coberturas[$sensor]['normalized'])),
                 ));
                 $coberturas[$sensor]['kml'] = KML_normalized2KML($coberturas[$sensor]['normalized'], 1, [$sensor], $fl,
-                    "clampToGround", $descripcion);
+                    modoAltitudKML(), $descripcion);
 
                 $opciones = etiquetasOpciones($config, false);
                 $kml = KML_generate_full_kml(
@@ -624,7 +674,7 @@ function programaPrincipal(array $config)
                 );
                 foreach ($rutas as $val) { // GUARDAR_POR_NIVEL y GUARDAR_POR_RADAR o el que sea
                     crearCarpetaResultados($val);
-                    KML_write($val . $sensor . "-FL", $nivelVuelo, $kml, $config['disable-kmz']);
+                    KML_write($val . $sensor . "-", nombreNivel($fl), $kml, $config['disable-kmz']); // <sensor>-FL005, <sensor>-AGL00500ft
                 }
                 if ($config['altitud-minima'] >= 1) {
                     altitudMinimaGuardarNivel(altitudMinimaTrabajo($rutas['por_sensor']), altitudMinimaPrefijo(null), $fl,
@@ -662,7 +712,7 @@ function programaPrincipal(array $config)
                     $fl, $coberturaAlMenos);
             }
             if ( false === $kml_multi) {
-                logger(" N> No se han generado contornos para el nivel de vuelo >{$nivelVuelo}<");
+                logger(" N> No se han generado contornos para el nivel >" . textoNivel($fl) . "<");
                 continue;
             }
 

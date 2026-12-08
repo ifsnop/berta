@@ -24,6 +24,10 @@ use Ifsnop\Dted\TileSet;
  * altitud del blanco, T + h, que cambia a lo largo del radial.
  */
 
+// Versión del cálculo AGL: forma parte de la firma de la caché monoradar con --agl (firmaCacheMono()).
+// Incrementarla cuando cambie el resultado de intervalos_agl() invalida las cachés AGL, y sólo ésas.
+const BERTA_VERSION_AGL = 1;
+
 // Paso de los puntos calculados con destino() a lo largo de cada radial; entre ellos lat/lon se interpolan
 // linealmente (en 1 km la geodésica se separa de esa recta menos de 2 cm).
 const BERTA_AGL_TRAMO_GEODESICA_M = 1000.0;
@@ -94,13 +98,25 @@ function perfil_agl(array &$radar, TileSet $dted): array
     $perfil = perfil_cartesiano($radar);
     $total = count($perfil);
     $resultado = array();
+    $timer = microtime(true);
+    $avisos = defined('BERTA_PROGRESO_SEGUNDOS') ? BERTA_PROGRESO_SEGUNDOS : 5.0;
+    $ultimoAviso = $timer;
+    $puntosTotal = 0;
+    logger(" I> Leyendo el terreno DTED bajo los {$total} radiales de {$radar['radar']} (una vez por radar y proceso)");
     // radial a radial y en orden de acimut: radiales vecinos pasan por las mismas hojas, y un radial pasa por unas
     // 8 a 15 entre los tres niveles, así que con 24 hojas abiertas casi ninguna se vuelve a abrir. Pedir el DTED
     // de sectores de 90 radiales de una vez no es más rápido; con 12 hojas, cualquier orden tarda el doble.
     foreach ($perfil as $azimut => $p) {
         $puntos = agl_puntos_radial($radar, $p, deg2rad($azimut * 360.0 / $total));
         $resultado[$azimut] = agl_holguras($p, $puntos, array_values($dted->elevations($puntos['lat'], $puntos['lon'])));
+        $puntosTotal += $resultado[$azimut]['n'];
+        if (microtime(true) - $ultimoAviso >= $avisos) {
+            $ultimoAviso = microtime(true);
+            logger(" I> Terreno DTED de {$radar['radar']}: " . ($azimut + 1) . "/{$total} radiales, " . round($ultimoAviso - $timer) . "s");
+        }
     }
+    logger(" I> Terreno DTED de {$radar['radar']}: " . round($puntosTotal / 1e6, 1) . " millones de puntos (" .
+        round(microtime(true) - $timer, 1) . "s)");
     return $cache[$clave] = $resultado;
 }
 
@@ -288,4 +304,59 @@ function intervalos_agl(array &$radar, float $hm, TileSet $dted, bool $cono = fa
 function calculosAGL(array &$radar, float $hm, TileSet $dted, bool $cono = false): array
 {
     return poligonos_desde_intervalos($radar, intervalos_agl($radar, $hm, $dted, $cono));
+}
+
+/**
+ * Terreno de PREDICT para todo el proceso (--agl): con $raiz lo abre (una vez, al leer las opciones); sin
+ * argumento devuelve el abierto. Se comparte entre radares y niveles para que las hojas DTED se lean una vez.
+ *
+ * @throws \InvalidArgumentException si $raiz no tiene DTED
+ * @throws \LogicException si se pide sin haberlo abierto
+ */
+function dtedAGL(?string $raiz = null): TileSet
+{
+    static $dted = null;
+    if (null !== $raiz) {
+        $dted = dted_predict($raiz);
+    }
+    if (null === $dted) {
+        throw new \LogicException('DTED sin abrir: llame antes a dtedAGL($raiz)');
+    }
+    return $dted;
+}
+
+/**
+ * Cobertura de un radar a $pies pies sobre el terreno, para el bucle de niveles de main.php (como calculosFL()).
+ * El cono de silencio se aplica en cada punto (ver intervalos_agl()).
+ *
+ * Exige un screening v2: los v1 no se hicieron con el terreno de PREDICT y no casan con su DTED
+ * (tests/measurements/dted_vs_screening.php). El cargador ya exige HeightReference EGM96 en los v2.
+ *
+ * @return array|false anillos [[lat, lon], ...], o false si no hay cobertura
+ */
+function calculosNivelAGL(array $radar, int $pies, bool $calculoCono = false): array|false
+{
+    if (($radar['screening']['version'] ?? 1) < 2) {
+        logger(" E> --agl necesita un screening v2 (con el terreno de PREDICT) y el de {$radar['radar']} es v1");
+        exit(-1);
+    }
+    // sin DTED el terreno sería 0 m en todas partes y la cobertura saldría mal sin ningún aviso; los radares
+    // están en tierra, así que basta con mirar su posición
+    $latRadar = rad2deg($radar['lat_rad']); $lonRadar = rad2deg($radar['lon_rad']);
+    if (null === dtedAGL()->elevation($latRadar, $lonRadar)) {
+        logger(" E> No hay DTED en la posición de {$radar['radar']} (" . round($latRadar, 4) . ", " . round($lonRadar, 4) .
+            "): revise --dted o BERTA_DTED");
+        exit(-1);
+    }
+    $hm = $pies * BERTA_FEET_TO_METERS;
+    logger(" D> Altitud del radar: " . round($radar['screening']['towerHeight'] + $radar['screening']['terrainHeight']) .
+        "m, nivel: " . round($hm) . "m sobre el terreno / " . textoNivel($pies));
+    $timer = microtime(true);
+    $polygons = calculosAGL($radar, $hm, dtedAGL(), $calculoCono);
+    logger(" D> Cobertura AGL de {$radar['radar']} a " . textoNivel($pies) . " (" . round(microtime(true) - $timer, 2) . "s)");
+    if (!tieneCobertura($polygons)) {
+        logger(" I> No existe cobertura para el sensor {$radar['radar']} a " . textoNivel($pies));
+        return false;
+    }
+    return $polygons;
 }

@@ -92,7 +92,7 @@ function multicobertura(array &$coberturas, int $fl, array $calculoMode, int $al
 	$mr_polygons = $ret['mr_polygons'];
 	logger(" D> Polígonos de sensores cacheados: " . implode(',', (array_keys($mr_polygons))));
 
-    $flWithPad = str_pad((string) $fl, 3, "0", STR_PAD_LEFT);
+    $flWithPad = codigoNivel($fl);
     $radarWithFl = implode(',', $sensores) . "-" . $flWithPad;
 
 	// celdas = zonas cubiertas exactamente por un conjunto de radares, más la unión de todos
@@ -141,7 +141,7 @@ function multicobertura(array &$coberturas, int $fl, array $calculoMode, int $al
 	foreach ($areas_por_grado as $numero_solape => $area) {
 		$resumen_grados[] = nombreGradoCobertura($numero_solape) . " " . sprintf('%.1f', $area);
 	}
-	logger(" I> Áreas FL{$flWithPad} (km²): " . implode(", ", $resumen_grados) . "; unión " . sprintf('%.1f', $area_union));
+	logger(" I> Áreas " . textoNivel($fl) . " (km²): " . implode(", ", $resumen_grados) . "; unión " . sprintf('%.1f', $area_union));
 	$tabla_resumen = KML_tabla_resumen_areas($areas_por_grado, $area_union, $fl);
 	$lista_sensores = implode(", ", $sensores);
 	$nivel = KML_formato_nivel($fl);
@@ -153,7 +153,7 @@ function multicobertura(array &$coberturas, int $fl, array $calculoMode, int $al
 		"Nivel" => $nivel,
 		"Área" => KML_formato_km2($area_union),
 	), $tabla_resumen);
-	$kml_unica = KML_normalized2KML($normalized, 0, $sensores, $fl, "clampToGround", $descripcion);
+	$kml_unica = KML_normalized2KML($normalized, 0, $sensores, $fl, modoAltitudKML(), $descripcion);
 	$kml_unica = KML_create_folder('unica', $kml_unica);
 
 	// si se selecciona única, sólo se genera la única y se vuelve.
@@ -176,7 +176,7 @@ function multicobertura(array &$coberturas, int $fl, array $calculoMode, int $al
 			));
 			$coverages_per_level_KML[$numero_solape][$nombre_grupo_sensores] = KML_normalized2KML(
 				$celdas_normalizadas[$nombre_grupo_sensores], $numero_solape, explode(',', $nombre_grupo_sensores), $fl,
-				"clampToGround", $descripcion
+				modoAltitudKML(), $descripcion
 			);
 		}
 		// polígono único del nivel: las celdas de un mismo nivel no se solapan
@@ -190,9 +190,9 @@ function multicobertura(array &$coberturas, int $fl, array $calculoMode, int $al
 				KML_formato_porcentaje($areas_por_grado[$numero_solape], $area_union) . " de la unión)",
 		), $tabla_resumen);
 		$union_coverage_per_level_KML[$numero_solape] = KML_normalized2KML($normalized, $numero_solape, [(string) $numero_solape], $fl,
-			"clampToGround", $descripcion);
+			modoAltitudKML(), $descripcion);
 	}
-	logger(" I> Capas multiradar FL{$flWithPad}: " . count($celdas_por_nivel) . " niveles, " . count($refinado['celdas']) .
+	logger(" I> Capas multiradar " . textoNivel($fl) . ": " . count($celdas_por_nivel) . " niveles, " . count($refinado['celdas']) .
 		" zonas, " . sprintf('%.2f', microtime(true) - $timerCapas) . "s");
 
 	// Estructura para meter los kml de los polígonos en carpetas
@@ -286,7 +286,7 @@ function multi_refinamiento(array $mr_polygons, string $flWithPad): array
 		);
 		if (is_array($cacheado) && isset($cacheado['celdas'], $cacheado['union'])) {
 			logger(" D> Multicobertura recuperada de la caché {$fichero}");
-			logger(" I> Refinamiento FL{$flWithPad}: recuperado de la caché, " . count($cacheado['celdas']) . " zonas");
+			logger(" I> Refinamiento " . (ctype_digit($flWithPad) ? "FL" : "") . "{$flWithPad}: recuperado de la caché, " . count($cacheado['celdas']) . " zonas");
 			return $cacheado;
 		}
 	}
@@ -325,13 +325,13 @@ function multi_refinar(array $mr_polygons, string $flWithPad): array
 	$segmentos = array();  // nombre => segmentos de la celda (MR\Algorithm::segments), mientras no cambie
 	$union = null;
 	$totalRadares = count($mr_polygons);
-	logger(" I> Refinamiento multiradar FL{$flWithPad}: {$totalRadares} radares (" . implode(', ', array_keys($mr_polygons)) . ")");
+	logger(" I> Refinamiento multiradar " . (ctype_digit($flWithPad) ? "FL" : "") . "{$flWithPad}: {$totalRadares} radares (" . implode(', ', array_keys($mr_polygons)) . ")");
 	// progreso: como mucho una línea cada BERTA_PROGRESO_SEGUNDOS, al acabar un radar o dentro de uno largo
 	$ultimoProgreso = $timer;
 	$progreso = function (string $detalle) use (&$ultimoProgreso, $timer, $flWithPad): void {
 		$ahora = microtime(true);
 		if ($ahora - $ultimoProgreso >= BERTA_PROGRESO_SEGUNDOS) {
-			logger(" I> Refinamiento FL{$flWithPad}: {$detalle}, " . sprintf('%.1f', $ahora - $timer) . "s");
+			logger(" I> Refinamiento " . (ctype_digit($flWithPad) ? "FL" : "") . "{$flWithPad}: {$detalle}, " . sprintf('%.1f', $ahora - $timer) . "s");
 			$ultimoProgreso = $ahora;
 		}
 	};
@@ -385,7 +385,7 @@ function multi_refinar(array $mr_polygons, string $flWithPad): array
 			$progreso("radar {$numeroRadar}/{$totalRadares} ({$sensor}), " . count($celdas) . " zonas");
 		}
 	}
-	logger(" I> Refinamiento FL{$flWithPad}: " . count($celdas) . " zonas, {$barridos} barridos, " . sprintf('%.2f', microtime(true) - $timer) . "s");
+	logger(" I> Refinamiento " . (ctype_digit($flWithPad) ? "FL" : "") . "{$flWithPad}: " . count($celdas) . " zonas, {$barridos} barridos, " . sprintf('%.2f', microtime(true) - $timer) . "s");
 	return array('celdas' => $celdas, 'union' => $union);
 }
 

@@ -163,10 +163,10 @@ function KML_formato_porcentaje(float $parte, float $total): string
     return ($total > 0 ? number_format(100.0 * $parte / $total, 1, ',', '.') : "0,0") . " %";
 }
 
-/** "FL100 (3.048 m)" */
+/** "FL100 (3.048 m)" o, con --agl, "500 ft AGL (152 m)" */
 function KML_formato_nivel(int $fl): string
 {
-    return "FL" . str_pad((string) $fl, 3, "0", STR_PAD_LEFT) . " (" . number_format(alturaNivelMetros((float) $fl), 0, ',', '.') . " m)";
+    return textoNivel($fl) . " (" . number_format(alturaNivelMetros((float) $fl), 0, ',', '.') . " m)";
 }
 
 /**
@@ -179,7 +179,7 @@ function KML_formato_nivel(int $fl): string
  */
 function KML_nombre_documento(string $radares, int $fl, array $etiquetas = array()): string
 {
-    return implode(" · ", array_merge(array($radares, "FL" . str_pad((string) $fl, 3, "0", STR_PAD_LEFT)), $etiquetas));
+    return implode(" · ", array_merge(array($radares, textoNivel($fl)), $etiquetas));
 }
 
 /**
@@ -221,7 +221,8 @@ function KML_tabla_resumen_areas(array $areasPorGrado, float $areaUnion, int $fl
 
 /**
  * Solo genera el KML necesario para un polígono
- * @param string $altMode "clampToGround|clampToSeaFloor|RelativeToGround|absolute" (ENTRADA)
+ * @param string $altMode "clampToGround|clampToSeaFloor|relativeToGround|absolute" (ENTRADA); la altura de cada
+ *        vértice es alturaNivelMetros($fl), sobre el mar o, con --agl, sobre el terreno
  * @param string $descripcion HTML del globo del polígono (ver KML_descripcion), vacío para no poner descripción
  * @param string $estilo id de un estilo propio (sin '#'); vacío para el del grado de cobertura
  * @param bool $visible si el polígono se ve al abrir el fichero
@@ -232,8 +233,7 @@ function KML_normalized2KML(array $multi_polygons, int $coverageLevel, array $se
 {
     KML_check_coverage_levels($coverageLevel);
     $flm = round(alturaNivelMetros((float) $fl), 2);
-    $flWithPad = str_pad((string) $fl, 3, "0", STR_PAD_LEFT);
-    $radarWithFl = $nombre ?? (implode(',', $sensors) . "-" . $flWithPad);
+    $radarWithFl = $nombre ?? (implode(',', $sensors) . "-" . codigoNivel($fl));
     $estilo = ("" === $estilo) ? "transparentPoly-{$coverageLevel}" : $estilo;
     $visibilidad = $visible ? 1 : 0;
     $kml = "";

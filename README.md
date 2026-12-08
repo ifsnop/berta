@@ -73,6 +73,29 @@ php main.php -r aspontes -s 100,400,10 --geopotential -O RESULTADOS-geo
   directories, so use `-O` to keep them apart from a default run.
 * Details: [docs/flight-levels-geopotential-height.md](docs/flight-levels-geopotential-height.md).
 
+## AGL Coverage
+
+`--agl` computes coverage at heights above ground level instead of flight levels. `-s` is then in feet AGL,
+and is required:
+
+```
+php main.php -r aspontes -s 100,3000,100 --agl --dted /data/dted
+```
+
+* The terrain is PREDICT's DTED (`--dted`, or the `BERTA_DTED` environment variable). Point it at a root with
+  `level{0,1,2}/srtm.dt{N}/dted`, or at a single DTED tree. Level 2 is preferred, then 1, then 0, then the geoid.
+  The DTED is read as PREDICT reads it, with each post half a post south-east of its nominal position: that
+  reproduces PREDICT's screening heights to a median of 0.03 m.
+* A point is covered when the target, *h* above the terrain, is above the screening's minimum visible height,
+  within slant range and, with `-c`, outside the cone. All three are checked at the target's altitude, which
+  follows the terrain.
+* Only v2 screenings are accepted: older ones were not made with PREDICT's current terrain.
+* Files are named `<radar>-AGL00500ft` (and `AGL00500ft` for multi-radar). KML polygons use
+  `relativeToGround`, with each vertex at the AGL height.
+* The terrain under every radial is read once per radar and process: about 20 s and 1 GB for a 250 NM radar
+  with 720 azimuths. Each level then takes about a second. `-j auto` accounts for that memory.
+* Not combined with `--geopotential` or `--min-altitude`.
+
 ## Performance
 
 * **PHP JIT.** When OPcache is available but its JIT is off (the usual CLI setup), `main.php` restarts itself
