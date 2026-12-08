@@ -4,8 +4,57 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "13f7ab0af31bad3bd1b320a675228587",
+    "content-hash": "dae5f86c2585f9ce57305a895e317772",
     "packages": [
+        {
+            "name": "ifsnop/dted-php",
+            "version": "v1.0.0",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/ifsnop/dted-php.git",
+                "reference": "a8305fb8069d359a34eb8f923f57db31faa9ce6e"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/ifsnop/dted-php/zipball/a8305fb8069d359a34eb8f923f57db31faa9ce6e",
+                "reference": "a8305fb8069d359a34eb8f923f57db31faa9ce6e",
+                "shasum": ""
+            },
+            "require": {
+                "php": ">=8.1"
+            },
+            "require-dev": {
+                "phpstan/phpstan": "^2.1",
+                "phpunit/phpunit": "^10.0"
+            },
+            "type": "library",
+            "autoload": {
+                "psr-4": {
+                    "Ifsnop\\Dted\\": "src/Ifsnop/Dted/"
+                }
+            },
+            "notification-url": "https://packagist.org/downloads/",
+            "license": [
+                "GPL-3.0-or-later"
+            ],
+            "description": "Reader for DTED (Digital Terrain Elevation Data) levels 0, 1 and 2: elevation lookup with bilinear interpolation and fallback between levels",
+            "keywords": [
+                "DT0",
+                "dem",
+                "dt1",
+                "dt2",
+                "dted",
+                "elevation",
+                "gis",
+                "terrain"
+            ],
+            "support": {
+                "issues": "https://github.com/ifsnop/dted-php/issues",
+                "source": "https://github.com/ifsnop/dted-php/tree/v1.0.0"
+            },
+            "time": "2026-12-08T07:37:30+00:00",
+            "published-time": "2026-12-08T07:44:47+00:00"
+        },
         {
             "name": "ifsnop/martinez-rueda-php",
             "version": "3.0.2",
