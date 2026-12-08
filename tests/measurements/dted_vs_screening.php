@@ -21,16 +21,19 @@
  *     ángulos de los v2 tienen 6 decimales y quedan hasta ±4 m fuera; en pendiente eso son metros de altura.
  * El desglose por pendiente usa el DTED a ±15 m a lo largo del radial.
  *
- * Resultado (2026-12-08):
- *   - aspontes y sesolles (v2, 720 acimuts): «2>1>0 area+grid» da mediana 0,03 m, p90 0,11-0,14 m y un 98 % de
- *     nodos a menos de 1 m, sin sesgo. Leído como Point, la mediana es 2,0 m (aspontes) y 1,6 m (sesolles).
- *     Una búsqueda del desplazamiento en pasos de 0,05″ da exactamente medio poste (+0,50″ lat, −0,50″ lon), y
- *     el terreno por celdas (3.2.5.3), con el poste en cualquier esquina o en el centro, encaja peor. DTED1 y
- *     DTED0 tienen sesgos de +6 m y +8 a +12 m: PREDICT usó DTED2.
- *   - Los 9 screenings v1 no encajan con ningún nivel, con o sin desplazamiento (medianas de 1,4 a 15 m): se
- *     hicieron con otra herramienta o con otro terreno. Para AGL hacen falta screenings v2 actuales.
+ * Resultado (2026-12-08), sólo con aspontes: es el único screening generado con la versión actual de PREDICT y
+ * con este terreno. Los demás no sirven de referencia, aunque encajen.
+ *   - «2>1>0 area+grid» da mediana 0,03 m, p90 0,14 m, un 98 % de nodos a menos de 1 m y ningún sesgo. Leído
+ *     como Point, la mediana es 2,0 m y crece con la pendiente.
+ *   - Una búsqueda del desplazamiento en pasos de 0,05″ da exactamente medio poste (+0,50″ lat, −0,50″ lon), con
+ *     nodos a menos de 20 km y con todos. Con un solo radar, ese desplazamiento no se distingue de un error de
+ *     15 m en su posición. Pero sale justo medio poste en segundos de arco, y la posición de la cabecera coincide
+ *     con la del .rdb.
+ *   - Ninguna regla de interpolación sobre los postes nominales baja de 2 m, y el terreno por celdas (3.2.5.3),
+ *     con el poste en cualquier esquina o en el centro, no baja de 1,1 m. DTED1 y DTED0 tienen sesgos de +5,8 y
+ *     +7,8 m: PREDICT usó DTED2.
  *
- * Uso: php tests/measurements/dted_vs_screening.php [radar1,radar2,...] 2>/dev/null
+ * Uso: php tests/measurements/dted_vs_screening.php [radar1,radar2,...] 2>/dev/null   (por defecto aspontes)
  *      BERTA_DTED=/ruta (por defecto /mnt/geo/10_COPERNICUS, con level{0,1,2}/srtm.dt{N}/dted/W004/N40.dt{N})
  */
 require __DIR__ . '/bootstrap.php';
@@ -86,7 +89,8 @@ function compare(TileSet $set, array $lat, array $lon, array $h): array
     return [$diffs, $nulls];
 }
 
-$names = explode(',', $argv[1] ?? 'aspontes,sesolles,canchoblanco,erillas,paracuellos1,valdespina,alcolea,barajas,monflorite,paracuellos2,valladolid');
+// sólo aspontes está generado con la versión actual de PREDICT y con este terreno
+$names = explode(',', $argv[1] ?? 'aspontes');
 foreach ($names as $name) {
     $t0 = microtime(true);
     $r = loadRadar($name);
