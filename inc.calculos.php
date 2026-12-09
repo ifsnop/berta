@@ -273,6 +273,7 @@ function calcula_cruces(array &$radar, float $flm): array
     $perfil = perfil_cartesiano($radar);
 
     $cruces = array();
+    $avisoMuro = false;
     foreach ($perfil as $azimut => $p) {
         $Rk = $p['Rk'];
         $W = $Rk + $flm; // radio de la circunferencia del nivel de vuelo
@@ -299,7 +300,19 @@ function calcula_cruces(array &$radar, float $flm): array
         // muro final, si el último punto conservado no es ya un muro
         if ($n >= 2) {
             $xb = $p['x'][$n - 1]; $yb = $p['y'][$n - 1];
-            if (sqrt($p['r2'][$n - 1]) - $Rk <= 30000) {
+            if (sqrt($p['r2'][$n - 1]) - $Rk <= 30000 && $alpha_max >= M_PI_2) {
+                // Con αmax ≥ π/2 la recta de alcance y = m·x tiene pendiente m = tan(π/2 − αmax) ≤ 0: sale del
+                // centro de la esfera hacia abajo, y el pie del muro caería a más de un cuarto de vuelta (miles de
+                // km). Hace falta un alcance oblicuo de unas 6.500 NM con k = 4/3 (S² ≥ rA² + rF²), así que sólo
+                // pasa con un alcance mal escrito (-m o el .rdb) y un screening sin el muro de PREDICT. No se cierra
+                // con muro (la cobertura acaba en el último nodo), igual que KITE Local.
+                if (!$avisoMuro) {
+                    logger(" E> Alcance de {$radar['range']}NM imposible para cerrar el perfil con muro (ángulo central"
+                        . " máximo " . round(rad2deg($alpha_max), 1) . "° ≥ 90°, acimut {$azimut}): se omite el muro."
+                        . " Revise el alcance (-m o el .rdb)");
+                    $avisoMuro = true; // una vez por nivel, no por acimut
+                }
+            } elseif (sqrt($p['r2'][$n - 1]) - $Rk <= 30000) {
                 $fprev = $p['r2'][$n - 1] - $W2;
                 foreach (create_muro(0.0, $p['y'][0], $xb, $yb, $m, $Rk) as [$xm, $ym]) {
                     $fm = $xm * $xm + $ym * $ym - $W2;
