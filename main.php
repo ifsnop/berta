@@ -5,6 +5,7 @@ ini_set('display_errors', 1);
 ini_set('memory_limit', '5G');
 
 // DEFINICIÓN DE CONSTANTES
+const BERTA_VERSION = '2.0'; // versión del programa (etiqueta git del mismo nombre)
 const BERTA_RADIO_TERRESTRE = 6371000.0; // radio medio; sólo para estimaciones: el cálculo usa k·R_dir por acimut (P2)
 const BERTA_MILLA_NAUTICA_EN_METROS = 1852.0; // metros equivalentes a 1 milla nautica
 const BERTA_GUARDAR_POR_NIVEL = 0; // puntero para el array de resultados
@@ -226,6 +227,7 @@ function problemasArgumentos(array $args, string $shortopts, array $longopts): a
 
 function printHelp()
 {
+    print "BERTA " . BERTA_VERSION . PHP_EOL;
     print "-r radar_list            | --radar-list radar_list (lista entre comillas, si lista vacía coje todos los disponibles)" . PHP_EOL;
     print "-m max_range             | --max-range (alcance máximo en NM)" . PHP_EOL;
     print "-1 (default)             | --monoradar (default)" . PHP_EOL;
@@ -324,6 +326,7 @@ function programaPrincipal(array $config)
                     }
                     $config['sensores'] = array_values(array_unique($sensores));
                 } // else coje la lista completa por defecto
+                logger(" I> BERTA " . BERTA_VERSION);
                 logger(" I> Ejecutando con la siguiente selección de sensor(es) (" . implode(",", $config['sensores']) . ")");
                 break;
             case 'cone':
