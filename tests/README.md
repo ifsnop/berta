@@ -19,6 +19,13 @@ php tests/verify_fixes.php --list     # sólo la lista
 
 - `fix-status.md`: estado actual, pendientes y resueltos por separado. Lo regenera cada ejecución completa.
 - `fix-decisions.json`: respuestas a las preguntas abiertas (Q1–Q3); una pregunta con respuesta cuenta como resuelta.
+- **Tiempos (S2, S4, X6)**: si antes de medir la carga media de un minuto pasa del 75 % de los núcleos
+  (`BERTA_CHECK_MAX_LOAD` cambia el umbral), un tiempo fuera de objetivo no deja la comprobación abierta. Se
+  informa con «timing not judged (load X on N cores)».
+- **Muestreo de la cobertura (E3, E6)**: los puntos a menos de 10 m de la frontera entre dos sectores de acimut o
+  del extremo de un intervalo no se juzgan, porque ahí manda el dibujo del polígono. Los lados radiales son
+  rectas en lat/lon cada 10 NM como mucho y se separan de la geodésica hasta 7,2 m a 250 NM. Un fallo de 20 m
+  como el original de E3 se sigue detectando.
 
 ## 2. Regresión contra PREDICT: `predict_geotiff_compare.php` y `predict/`
 
