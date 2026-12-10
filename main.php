@@ -5,13 +5,20 @@ ini_set('display_errors', 1);
 ini_set('memory_limit', '5G');
 
 // DEFINICIÓN DE CONSTANTES
-const BERTA_RADIO_TERRESTRE = 6371000.0;
+const BERTA_RADIO_TERRESTRE = 6371000.0; // radio medio; sólo para estimaciones: el cálculo usa k·R_dir por acimut (P2)
 const BERTA_MILLA_NAUTICA_EN_METROS = 1852.0; // metros equivalentes a 1 milla nautica
 const BERTA_GUARDAR_POR_NIVEL = 0; // puntero para el array de resultados
 const BERTA_GUARDAR_POR_RADAR = 1; // puntero para el array de resultados
 const BERTA_MAX_WALL_HEIGHT = 32714.4; // máxima altitud de la pared que marca final de cobertura
-CONST BERTA_FEET_TO_METERS = 0.30480370641307;
+const BERTA_FEET_TO_METERS = 0.3048; // pie internacional (antes 0.30480370641307 = 1/3.2808)
 const BERTA_RAMER_DOUGLAS_PEUCKER_PRECISION = 0.000001;
+const BERTA_SUBDIVISION_RADIAL_NM = 10.0; // longitud máxima de un lado radial antes de subdividirlo (NM)
+const BERTA_PROGRESO_SEGUNDOS = 5.0; // como mucho una línea de progreso cada tantos segundos en los pasos largos
+// Depuración de calculaAnguloMaximaCobertura(): 7 líneas D> por llamada (una llamada por acimut y nivel)
+const BERTA_DEBUG_ANGULO_MAXIMO = false;
+// Versión del formato y del cálculo de la caché monoradar: incrementarla cuando cambie el cálculo de
+// coberturas invalida todas las cachés existentes (forma parte de la firma, ver firmaCacheMono()).
+const BERTA_VERSION_CACHE = 2;
 
 // INCLUSIÓN DE FICHEROS
 require_once('inc.cargarScreening.php');
@@ -19,8 +26,11 @@ require_once('inc.cargarCoordenadas.php');
 require_once('inc.auxiliares.php');
 require_once('inc.calculos.php');
 require_once('inc.guardar.php');
+require_once('inc.leyenda.php');
 require_once('inc.multiCalculos.php');
-require_once('EtaEstimator.php');
+require_once('inc.paralelo.php');
+require_once('inc.altitudMinima.php');
+require_once('inc.agl.php');
 require_once('vendor/autoload.php');
 
 use Ifsnop\MartinezRueda as MR;
@@ -42,23 +52,177 @@ $config = array(
     'radar-data' => "spain.tsk/",
     'fl' => array('min' => 1, 'max' => 400, 'step' => 1),
     'cone' => false,
+    'geopotencial' => false, // --geopotential (experimental): FL como altitud geopotencial ISA, ver alturaNivelMetros()
+    'agl' => false, // --agl: niveles de -s en pies sobre el terreno, ver inc.agl.php
+    'dted' => getenv('BERTA_DTED') ?: null, // --dted: raíz del DTED de PREDICT (level{0,1,2}/srtm.dt{N}/dted o un árbol DTED)
     'max-range' => -1,
     'force' => false,
     'path' => array(
+        'resultados' => "." . DIRECTORY_SEPARATOR . "RESULTADOS" . DIRECTORY_SEPARATOR, // -O cambia este y los dos siguientes
         'resultados_mono' => "." . DIRECTORY_SEPARATOR . "RESULTADOS" . DIRECTORY_SEPARATOR . "MONO" . DIRECTORY_SEPARATOR,
-        'cache' => "." . DIRECTORY_SEPARATOR . "cache" . DIRECTORY_SEPARATOR,
         'resultados_multi' => "." . DIRECTORY_SEPARATOR . "RESULTADOS" . DIRECTORY_SEPARATOR . "MULTI" . DIRECTORY_SEPARATOR,
+        'cache' => "." . DIRECTORY_SEPARATOR . "cache" . DIRECTORY_SEPARATOR, // la caché no es salida: no cambia con -O
     ),
     'mode' => array('monoradar' => true, 'multiradar' => false, 'multiradar_unica' => false, 'list' => false), // monoradar, multiradar
     'disable-kmz' => false,
+    'jobs' => 1, // procesos en paralelo (-j); 'auto' = según núcleos y memoria
+    'trabajador' => null, // "k/N" cuando este proceso es uno de los de -j (opción interna --trabajador)
+    'altitud-minima' => 0, // K >= 1: mapa de altitud mínima de cobertura con al menos K radares (0 = no se genera)
+    'paleta' => BERTA_ALTMIN_PALETA_DEFECTO, // colores del mapa de altitud mínima (--palette)
 );
 
+relanzarConJit();
 programaPrincipal($config);
 
 logger (" V> " . "Info memory_usage(" . convertBytes(memory_get_usage(false)) . ") " .
     "Memory_peak_usage(" . convertBytes(memory_get_peak_usage(false)) . ")");
 
 exit(0);
+
+/**
+ * Rutas de salida dentro de $directorio (-O): $directorio/MONO/ y $directorio/MULTI/, terminadas en separador.
+ * Una ruta relativa lo es al directorio actual, que heredan los procesos de -j.
+ */
+function rutasSalida(array $rutas, string $directorio): array
+{
+    $base = rtrim($directorio, "/\\");
+    $base = ("" === $base ? DIRECTORY_SEPARATOR : $base . DIRECTORY_SEPARATOR); // -O / es la raíz
+    $rutas['resultados'] = $base;
+    $rutas['resultados_mono'] = $base . "MONO" . DIRECTORY_SEPARATOR;
+    $rutas['resultados_multi'] = $base . "MULTI" . DIRECTORY_SEPARATOR;
+    return $rutas;
+}
+
+/**
+ * Opciones del cálculo que cambian el resultado, para el nombre y la descripción del documento KML:
+ * etiqueta corta (en el nombre) => texto largo (en la descripción). Vacío si no hay ninguna.
+ */
+function etiquetasOpciones(array $config, bool $multi): array
+{
+    $etiquetas = array();
+    if ($config['cone']) {
+        $etiquetas['cono'] = "cono de silencio";
+    }
+    if ($config['geopotencial']) {
+        $etiquetas['geopotencial'] = "FL como altitud geopotencial ISA, convertida a geométrica (experimental)";
+    }
+    if (-1 != $config['max-range']) {
+        $alcance = rtrim(rtrim(number_format((float) $config['max-range'], 3, ',', ''), '0'), ',') . " NM";
+        $etiquetas[$alcance] = "alcance forzado a {$alcance}";
+    }
+    if ($multi && !empty($config['mode']['multiradar_unica'])) {
+        $etiquetas['única'] = "sólo la cobertura única (unión de todos los radares)";
+    }
+    return $etiquetas;
+}
+
+/**
+ * Revisa la línea de comandos con las mismas reglas que getopt(): opciones cortas agrupables ("-zc"), con valor
+ * pegado o en el argumento siguiente ("-s100", "-s 100"); largas con valor obligatorio ("--palette x" o
+ * "--palette=x") u opcional (sólo "--min-altitude=2"). Devuelve los problemas encontrados, uno por línea: opciones
+ * que no existen (con una sugerencia si se parecen a una que sí), opciones sin el valor que necesitan y
+ * argumentos sueltos, que BERTA no usa y que harían que getopt() dejase de leer las opciones siguientes.
+ *
+ * @param string[] $args argumentos sin el nombre del programa
+ * @return string[]
+ */
+function problemasArgumentos(array $args, string $shortopts, array $longopts): array
+{
+    $largas = array(); // nombre => '' (sin valor), ':' (obligatorio) u '::' (opcional)
+    foreach ($longopts as $opcion) {
+        $nombre = rtrim($opcion, ':');
+        $largas[$nombre] = substr($opcion, strlen($nombre));
+    }
+    $cortas = array();
+    for ($i = 0, $n = strlen($shortopts); $i < $n; $i++) {
+        $c = $shortopts[$i];
+        $tipo = '';
+        while ($i + 1 < $n && ':' === $shortopts[$i + 1]) {
+            $tipo .= ':';
+            $i++;
+        }
+        $cortas[$c] = $tipo;
+    }
+    $parecida = function (string $nombre) use ($largas): string {
+        $mejor = null;
+        $distancia = PHP_INT_MAX;
+        foreach (array_keys($largas) as $candidata) {
+            if ('trabajador' === $candidata) continue; // interna
+            $d = levenshtein($nombre, $candidata);
+            if ($d < $distancia) {
+                $distancia = $d;
+                $mejor = $candidata;
+            }
+        }
+        return (null !== $mejor && $distancia <= max(2, intdiv(strlen($nombre), 3))) ? " (¿quería decir --{$mejor}?)" : "";
+    };
+
+    $problemas = array();
+    $anterior = null; // opción larga anterior con valor opcional y sin "=", para explicar un valor suelto
+    $conValor = null; // última opción que tomó un valor ("r", "radar-list"...), para explicar los radares sin comillas
+    for ($i = 0, $n = count($args); $i < $n; $i++) {
+        $arg = (string) $args[$i];
+        if ('--' === $arg) {
+            foreach (array_slice($args, $i + 1) as $resto) {
+                $problemas[] = "Argumento no esperado: {$resto}";
+            }
+            break;
+        }
+        if (str_starts_with($arg, '--')) {
+            $partes = explode('=', substr($arg, 2), 2);
+            $nombre = $partes[0];
+            $anterior = null;
+            $conValor = (array_key_exists($nombre, $largas) && '' !== $largas[$nombre]) ? $nombre : null;
+            if (!array_key_exists($nombre, $largas)) {
+                $problemas[] = "La opción --{$nombre} no existe" . $parecida($nombre);
+            } elseif (':' === $largas[$nombre] && !isset($partes[1])) {
+                if ($i + 1 < $n) {
+                    $i++; // el valor va en el argumento siguiente
+                } else {
+                    $problemas[] = "La opción --{$nombre} necesita un valor";
+                }
+            } elseif ('' === $largas[$nombre] && isset($partes[1])) {
+                $problemas[] = "La opción --{$nombre} no admite valor ({$arg})";
+            } elseif ('::' === $largas[$nombre] && !isset($partes[1])) {
+                $anterior = $nombre;
+            }
+            continue;
+        }
+        if (strlen($arg) > 1 && '-' === $arg[0]) {
+            $anterior = null;
+            $conValor = null;
+            for ($j = 1, $m = strlen($arg); $j < $m; $j++) {
+                $c = $arg[$j];
+                if (!array_key_exists($c, $cortas)) {
+                    $problemas[] = "La opción -{$c} no existe" . (2 == $m ? "" : " (en {$arg})");
+                    continue;
+                }
+                if ('' !== $cortas[$c]) { // el resto del argumento, o el siguiente, es su valor
+                    $conValor = $c;
+                    if ($j + 1 >= $m && ':' === $cortas[$c]) {
+                        if ($i + 1 < $n) {
+                            $i++;
+                        } else {
+                            $problemas[] = "La opción -{$c} necesita un valor";
+                        }
+                    }
+                    break;
+                }
+            }
+            continue;
+        }
+        if (null !== $anterior) {
+            $pista = " (--{$anterior} lleva el valor pegado con '=': --{$anterior}={$arg})";
+        } elseif (in_array($conValor, array('r', 'radar-list'), true)) {
+            $pista = " (si es otro radar de -r, ponga la lista entre comillas: -r \"radar1 radar2\")"; // y siguen sueltos
+        } else {
+            $pista = "";
+        }
+        $problemas[] = "Argumento no esperado: {$arg}{$pista}";
+        $anterior = null;
+    }
+    return $problemas;
+}
 
 function printHelp()
 {
@@ -67,15 +231,19 @@ function printHelp()
     print "-1 (default)             | --monoradar (default)" . PHP_EOL;
     print "-2                       | --multiradar" . PHP_EOL;
     print "   -u                    | --unica (multicobertura como una sola suma de todas)" . PHP_EOL;
-    print "   -r (default)          | --rascal (multicobertura estilo rascal)" . PHP_EOL;
-    print "                         | --no-rascal" . PHP_EOL;
-    print "   -p                    | --parcial (multicobertura por radar y tipo->mono,doble,triple...)" . PHP_EOL;
     print "-f                       | --force (ignora cache)" . PHP_EOL;
     print "-l                       | --list (lista radares disponibles)" . PHP_EOL;
     print "-d                       | --radar-data (path of radar_data.rbk, default ./spain.tsk)" . PHP_EOL;
-    print "-s single|min,max,step   | --steps min,max,step (in FL) default (1,400,1) or calculate only single FL" . PHP_EOL;
+    print "-s single|min,max,step   | --steps min,max,step (in FL) default (1,400,1) or calculate only single FL; con --agl, en pies sobre el terreno (obligatorio)" . PHP_EOL;
     print "-c                       | --cone (activa cálculo del cono de silencio)" . PHP_EOL;
+    print "                         | --geopotential (experimental: cada FL es una altitud geopotencial ISA y se calcula a su altitud geométrica, como PREDICT; escribe en los mismos directorios, usa -O para separarlo)" . PHP_EOL;
+    print "                         | --agl (cobertura a alturas sobre el terreno: -s en pies AGL, KML relativeToGround; sólo screenings v2; no con --geopotential ni --min-altitude)" . PHP_EOL;
+    print "                         | --dted dir (raíz del DTED de PREDICT para --agl, con level{0,1,2}/srtm.dt{N}/dted o un árbol DTED; por defecto \$BERTA_DTED)" . PHP_EOL;
     print "-z                       | --disable-kmz (desactiva kmz y genera kml)" . PHP_EOL;
+    print "-O dir                   | --output-dir dir (directorio de salida, con MONO/ y MULTI/ dentro; por defecto ./RESULTADOS)" . PHP_EOL;
+    print "                         | --min-altitude[=K] (con un barrido -s: mapa con el nivel más bajo con cobertura de cada punto, por radar y, con -2, por conjunto con al menos K radares; K = 1 por defecto)" . PHP_EOL;
+    print "                         | --palette=" . implode("|", BERTA_ALTMIN_PALETAS) . " (colores del mapa de altitud mínima, del nivel más bajo al más alto; por defecto " . BERTA_ALTMIN_PALETA_DEFECTO . ")" . PHP_EOL;
+    print "-j N|auto                | --jobs N|auto (calcula N niveles de vuelo a la vez, en N procesos; auto según núcleos y memoria; por defecto 1)" . PHP_EOL;
     print "-h                       | --help" . PHP_EOL;
     return;
 }
@@ -88,8 +256,6 @@ function programaPrincipal(array $config)
     $shortopts .= "1"; // modo monoradar
     $shortopts .= "2"; // modo multiradar
     $shortopts .= "u"; // multi unica
-    $shortopts .= "p"; // multi parcial
-    // $shortopts .= "r"; // multi rascal <- choca con radar name
     $shortopts .= "f"; // forzado (ignorar cache)
     $shortopts .= "l"; // list available radars
     $shortopts .= "d:"; // radar database path
@@ -98,7 +264,19 @@ function programaPrincipal(array $config)
     $shortopts .= "c"; // cálculo del cono
     $shortopts .= "z"; // desactiva kmz y genera kml
     $shortopts .= "k:"; // lee directamente un fichero de screening sin usar radar database
-    $longopts = array("radar-list:", "max-range:", "monoradar", "multiradar", "unica", "parcial", "rascal", "no-rascal", "force", "list", "radar-data:", "help", "steps:", "cone", "disable-kmz", "screening-file");
+    $shortopts .= "j:"; // procesos en paralelo
+    $shortopts .= "O:"; // directorio de salida
+    $longopts = array("radar-list:", "max-range:", "monoradar", "multiradar", "unica", "force", "list", "radar-data:", "help", "steps:", "cone", "disable-kmz", "screening-file:", "jobs:", "trabajador:", "output-dir:", "min-altitude::", "palette:", "geopotential", "agl", "dted:");
+    // getopt() ignora en silencio las opciones que no conoce y deja de leer en el primer argumento suelto (por
+    // ejemplo "-r barajas paracuellos1" sin comillas también descartaba todo lo que venía detrás): se revisa antes
+    $problemas = problemasArgumentos(array_slice($_SERVER['argv'] ?? array(), 1), $shortopts, $longopts);
+    if ($problemas) {
+        foreach ($problemas as $problema) {
+            logger(" E> {$problema}");
+        }
+        printHelp();
+        exit(-1);
+    }
     $options = getopt($shortopts, $longopts);
     if (0 == count($options)) {
         printHelp();
@@ -138,13 +316,13 @@ function programaPrincipal(array $config)
             case 'r':
                 // var_dump($value);
                 if ("" != $value) {
-                    $i = 0;
-                    $config['sensores'] = explode(" ", trim($value));
-                    foreach ($config['sensores'] as $sensor) {
-                        if ("" == $sensor)
-                            continue;
-                        $config['sensores'][$i++] = strtolower($sensor);
+                    $sensores = array_map('strtolower', preg_split('/\s+/', trim($value), -1, PREG_SPLIT_NO_EMPTY));
+                    // un radar repetido se calcularía dos veces por nivel y contaría doble en la multiradar
+                    $repetidos = array_unique(array_diff_assoc($sensores, array_unique($sensores)));
+                    if ($repetidos) {
+                        logger(" N> Radares repetidos en -r, se usan una vez: " . implode(", ", $repetidos));
                     }
+                    $config['sensores'] = array_values(array_unique($sensores));
                 } // else coje la lista completa por defecto
                 logger(" I> Ejecutando con la siguiente selección de sensor(es) (" . implode(",", $config['sensores']) . ")");
                 break;
@@ -152,6 +330,21 @@ function programaPrincipal(array $config)
             case 'c':
                 $config['cone'] =  true;
                 logger(" I> Implementando cálculo del cono de silencio en cobertura");
+                break;
+            case 'agl':
+                $config['agl'] = true;
+                logger(" I> Niveles AGL: -s en pies sobre el terreno (DTED de PREDICT)");
+                break;
+            case 'dted':
+                if (!is_string($value) || !is_dir($value)) {
+                    logger(" E> --dted necesita un directorio con el DTED (una sola vez)");
+                    exit(-1);
+                }
+                $config['dted'] = $value;
+                break;
+            case 'geopotential':
+                $config['geopotencial'] = true;
+                logger(" I> FL como altitud geopotencial ISA, convertida a geométrica (experimental): FL300 = 9.157 m en vez de 9.144 m");
                 break;
             case 'max-range':
             case 'm':
@@ -197,21 +390,6 @@ function programaPrincipal(array $config)
                 $config['mode']['multiradar_unica'] = true;
                 logger(" I> Modo *multiradar con cobertura única* activado");
                 break;
-            /*
-            case 'rascal':
-                $calculosMode['rascal'] = true;
-                print "INFO calculo *multiradar al estilo rascal* activado" . PHP_EOL;
-                break;
-            case 'no-rascal':
-                $calculosMode['rascal'] = false;
-                print "INFO calculo *multiradar al estilo rascal* desactivado" . PHP_EOL;
-                break;
-            case 'p':
-            case 'parcial':
-                $calculosMode['parcial'] = true;
-                print "INFO calculo *multiradar por radares y tipo (mono,doble,triple...)* activado" . PHP_EOL;
-                break;
-    */
             case 'f':
             case 'force':
                 $config['force'] = true;
@@ -222,26 +400,101 @@ function programaPrincipal(array $config)
                 $config['disable-kmz'] = true;
                 logger(" I> Generación KMZ desactivada");
                 break;
+            case 'j':
+            case 'jobs':
+                if ('auto' === $value) {
+                    $config['jobs'] = 'auto';
+                } elseif (is_string($value) && ctype_digit($value) && (int) $value >= 1) {
+                    $config['jobs'] = (int) $value;
+                } else {
+                    logger(" E> -j necesita un número de procesos (1 o más) o auto");
+                    exit(-1);
+                }
+                break;
+            case 'O':
+            case 'output-dir':
+                if (!is_string($value) || "" === trim($value)) {
+                    logger(" E> -O necesita un único directorio de salida");
+                    exit(-1);
+                }
+                if (file_exists($value) && !is_dir($value)) {
+                    logger(" E> La salida >{$value}< existe y no es un directorio");
+                    exit(-1);
+                }
+                $config['path'] = rutasSalida($config['path'], $value);
+                logger(" I> Directorio de salida >{$config['path']['resultados']}<");
+                break;
+            case 'min-altitude':
+                if (false === $value) { // --min-altitude sin valor
+                    $config['altitud-minima'] = 1;
+                } elseif (is_string($value) && ctype_digit($value) && (int) $value >= 1) {
+                    $config['altitud-minima'] = (int) $value;
+                } else {
+                    logger(" E> --min-altitude admite un número de radares (1 o más): --min-altitude=2");
+                    exit(-1);
+                }
+                break;
+            case 'palette':
+                if (!is_string($value) || !in_array(strtolower($value), BERTA_ALTMIN_PALETAS, true)) {
+                    logger(" E> --palette admite: " . implode(", ", BERTA_ALTMIN_PALETAS));
+                    exit(-1);
+                }
+                $config['paleta'] = strtolower($value);
+                break;
+            case 'trabajador': // interna: este proceso es el k de N lanzados por -j
+                if (!is_string($value) || !preg_match('#^\d+/\d+$#', $value)) {
+                    logger(" E> --trabajador necesita k/N");
+                    exit(-1);
+                }
+                $config['trabajador'] = $value;
+                break;
             default:
                 logger(" E> Parámetro no esperado: $key");
                 exit(-1);
         }
     }
 
-    //    if ( count($config['mode']) == 0 )
-    //	$config['mode']['monoradar'] = true;
-    /*
-    // default values, calculate everything
-    $modo = 'monoradar';
-    $calculosMode = array('unica' => false, 'parcial' => false, 'rascal' => true);
-    $radarTerrain = false; // para guardar el fichero de screening una vez leido
-    $rutaResultados = "." . DIRECTORY_SEPARATOR . "RESULTADOS" . DIRECTORY_SEPARATOR;
-    $poligono = false;
-    $altMode = altitudeModetoString($altitudeMode = 0);
-    */
+    usarAlturaGeopotencial($config['geopotencial']); // antes de cualquier cálculo o KML
+    if ($config['agl']) {
+        // -s en pies AGL: sin él se calcularían 400 niveles de 1 a 400 pies (el valor por defecto de los FL)
+        if (!isset($options['s']) && !isset($options['steps'])) {
+            logger(" E> --agl necesita -s con alturas en pies sobre el terreno: -s 500 o -s 100,3000,100");
+            exit(-1);
+        }
+        if ($config['fl']['min'] < 0) {
+            logger(" E> Con --agl, -s son pies sobre el terreno y no pueden ser negativos");
+            exit(-1);
+        }
+        if ($config['geopotencial']) {
+            logger(" E> --agl y --geopotential no se pueden usar juntos: --geopotential cambia la altitud de los FL y con --agl los niveles son alturas sobre el terreno");
+            exit(-1);
+        }
+        if ($config['altitud-minima'] >= 1) {
+            logger(" E> --min-altitude no está disponible todavía con --agl");
+            exit(-1);
+        }
+        if (null === $config['dted']) {
+            logger(" E> --agl necesita el DTED de PREDICT: --dted /ruta o la variable de entorno BERTA_DTED");
+            exit(-1);
+        }
+        try {
+            dtedAGL($config['dted']);
+        } catch (\InvalidArgumentException $e) {
+            logger(" E> No se puede usar el DTED de >{$config['dted']}<: " . $e->getMessage());
+            exit(-1);
+        }
+        logger(" I> DTED de >{$config['dted']}<: " . implode(", ", dted_directorios($config['dted'])));
+    }
+    usarNivelesAGL($config['agl']); // ídem: nombres de nivel, altura de los vértices y altitudeMode del KML
+
     if (!class_exists('ZipArchive')) {
         logger(" I> La clase ZipArchive no está instalda, generación de KMZ desactivada");
         $config['disable-kmz'] = true;
+    }
+    // la leyenda de colores es una imagen que el KML cita: sólo se genera dentro del KMZ, porque junto a un KML
+    // suelto puede no viajar con él y el KML apuntaría a un fichero que no existe
+    if ($config['disable-kmz'] && $config['mode']['multiradar'] && !$config['mode']['multiradar_unica']) {
+        logger(" I> Sin KMZ (-z o sin ZipArchive) no se genera la leyenda de colores");
     }
     $timer = microtime(true);
     logger(" D> Leyendo información de radares de >" . $config['radar-data'] . "<");
@@ -253,7 +506,8 @@ function programaPrincipal(array $config)
         exit(0);
     }
 
-    logger(" I> Pasos configurados (min,max,paso): ({$config['fl']['min']},{$config['fl']['max']},{$config['fl']['step']})");
+    logger(" I> Pasos configurados (min,max,paso): ({$config['fl']['min']},{$config['fl']['max']},{$config['fl']['step']})" .
+        ($config['agl'] ? " pies AGL" : " FL"));
     // comprobamos que todos los sensores solicitados existen
     if (0 == count($config['sensores'])) {
         logger(" E> No se han solicitado sensores para el estudio");
@@ -272,38 +526,71 @@ function programaPrincipal(array $config)
     }
 
     $coberturas = array(); // array con las coberturas
+    // salida multiradar: un directorio por conjunto de radares, RESULTADOS/MULTI/<nombres cortos>/<FL>.kml (O2)
+    $directorioMulti = null;
+    if ((isset($config['mode']['multiradar']) && $config['mode']['multiradar'] === true) ||
+        (isset($config['mode']['multiradar_unica']) && $config['mode']['multiradar_unica'] === true)) {
+        $directorioMulti = directorioMultiradar($config['sensores'], $config['path']['resultados_multi']);
+    }
+
+    $niveles = numeroNiveles($config['fl']);
+    // altitud mínima: necesita un barrido y empieza sin restos de una ejecución anterior. Sólo lo decide el proceso
+    // principal: con -j cada proceso puede tener un único nivel y sólo guarda las coberturas de los suyos.
+    if (null === $config['trabajador'] && isset($options['palette']) && $config['altitud-minima'] < 1) {
+        logger(" N> --palette sólo afecta al mapa de altitud mínima (--min-altitude), se ignora");
+    }
+    if (null === $config['trabajador'] && $config['altitud-minima'] >= 1) {
+        if ($niveles < 2) {
+            logger(" N> --min-altitude necesita un barrido de 2 niveles o más (-s min,max,paso), no se genera");
+            $config['altitud-minima'] = 0;
+        } else {
+            altitudMinimaLimpiar(altitudMinimaMapas($config, $directorioMulti));
+        }
+    }
+
+    // -j: el coordinador reparte los niveles entre varios procesos de este mismo programa y espera
+    $procesos = ('auto' === $config['jobs']) ? trabajadoresAuto(count($config['sensores']), $niveles, $config['agl']) : min($config['jobs'], max(1, $niveles));
+    if (null === $config['trabajador'] && $procesos > 1) {
+        // la ruta con la que se lanzó main.php (__FILE__ resuelve los enlaces simbólicos); los procesos heredan el directorio actual
+        $codigo = ejecutarEnParalelo($config, $_SERVER['SCRIPT_FILENAME'] ?? __FILE__, $procesos);
+        if (0 === $codigo) {
+            altitudMinimaGenerar($config, $directorioMulti); // la acumulación por niveles es secuencial: aquí, al final
+        }
+        exit(0 === $codigo ? 0 : -1);
+    }
+
+    $progreso = new ProgresoNiveles($niveles, 1, $config['trabajador']);
+    $nivelAnterior = null; // el nivel anterior se da por terminado al empezar el siguiente: el cuerpo tiene varios continue
     for ($fl = $config['fl']['min']; $fl <= $config['fl']['max']; $fl += $config['fl']['step']) {
-        $nivelVuelo = str_pad((string)$fl, 3, "0", STR_PAD_LEFT);
-        logger(" V> Generando nivel de vuelo {$fl}00ft");
+        if (null !== $nivelAnterior) {
+            $progreso->terminado($nivelAnterior);
+        }
+        $nivelAnterior = $fl;
+        $nivelVuelo = codigoNivel($fl); // "005" o, con --agl, "AGL00500ft": directorios y fichero multiradar
+        logger(" V> Generando nivel " . KML_formato_nivel($fl));
         foreach ($config['sensores'] as $sensor) {
             logger(" V> Generando sensor {$sensor}");
             $coberturas[$sensor]['polygons'] = false;
-            $cache_file = $config['path']['cache'] . $sensor . DIRECTORY_SEPARATOR . "{$sensor}-FL{$nivelVuelo}.json";
+            // un fichero por sensor, nivel, cálculo del cono y convención de altura: con y sin -c o --geopotential
+            // conviven sin pisarse (M2)
+            $cache_file = $config['path']['cache'] . $sensor . DIRECTORY_SEPARATOR .
+                "{$sensor}-" . nombreNivel($fl) . ($config['cone'] ? "-cono" : "") . ($config['geopotencial'] ? "-geo" : "") . ".json";
+            // la caché guarda la firma de los datos con los que se calculó (.rdb, .scr, cono, versión);
+            // si no coincide con la actual, se recalcula y se sobrescribe (M3)
+            $firma = firmaCacheMono($infoCoral[$sensor], $config['cone'], $config['geopotencial'], $config['agl'] ? $config['dted'] : null);
             logger(" D> Evaluando si leer de la caché {$cache_file}");
             if (false === $config['force']) {
                 if (file_exists($cache_file)) {
-                    if (false === ($fecha_modificado_cache = filemtime($cache_file))) {
-                        logger(" E> Error leyendo fecha del fichero caché >{$cache_file}<");
-                        exit(-1);
-                    }
-
-                    if ($fecha_modificado_cache >= $infoCoral[$sensor]['fecha_modificado']) {
-                        $cache = file_get_contents($cache_file);
-                        if ((false !== $cache) && (0 != strlen($cache))) {
-                            $coberturas[$sensor]['polygons'] = json_decode($cache, $assoc = true);
-                            logger(" V> Leyendo caché del fichero >{$cache_file}<");
-                            if (false === $coberturas[$sensor]['polygons']) {
-                                logger(" D> La caché no contenía datos, no hay cobertura en FL{$nivelVuelo} para {$sensor}");
-                                continue;
-                            }
-                        } else {
-                            logger(" E> Error leyendo fichero caché >{$cache_file}<");
+                    $cache = json_decode((string) file_get_contents($cache_file), $assoc = true);
+                    if (is_array($cache) && ($cache['firma'] ?? null) === $firma && array_key_exists('poligonos', $cache)) {
+                        $coberturas[$sensor]['polygons'] = $cache['poligonos'];
+                        logger(" V> Leyendo caché del fichero >{$cache_file}<");
+                        if (false === $coberturas[$sensor]['polygons']) {
+                            logger(" D> La caché no contenía datos, no hay cobertura en " . textoNivel($fl) . " para {$sensor}");
+                            continue;
                         }
                     } else {
-                        logger(" V> El caché ha quedado invalidado: la fecha de creación del caché (" .
-                            date("Y/m/d H:i:s", $fecha_modificado_cache) .
-                            ") es anterior a la última modificación del fichero radar (" .
-                            date("Y/m/d H:i:s", $infoCoral[$sensor]['fecha_modificado']) . ")");
+                        logger(" V> La caché >{$cache_file}< no corresponde a los datos actuales (.rdb, .scr, cono o versión), se recalcula");
                     }
                 } else {
                     logger(" V> No había datos en la caché {$cache_file}");
@@ -319,25 +606,27 @@ function programaPrincipal(array $config)
                 // ¿tenemos datos del terreno cargados? vamos a cargarlos una sola vez
                 if (!isset($coberturas[$sensor]['terreno'])) {
                     $coberturas[$sensor]['terreno'] = cargarDatosTerreno($infoCoral[$sensor], $config['max-range']); /*  !== -1 ? $config['max-range'] : $infoCoral[$sensor]['secondaryMaximumRange']); */
-                    if (false !== strpos($sensor, "-psr")) {
+                    if ((false !== strpos($sensor, "-psr")) && (-1 == $config['max-range'])) {
                         logger(" V> Detectado PSR, ajustando alcance");
-                        $coberturas[$sensor]['terreno']['range'] = $infoCoral[$sensor]['primaryMaximumRange'] * BERTA_MILLA_NAUTICA_EN_METROS;
-                        logger(" I>  El alcance definido para el PSR es de " . ($coberturas[$sensor]['terreno']['range'] / BERTA_MILLA_NAUTICA_EN_METROS) .
-                            "NM / " . $coberturas[$sensor]['terreno']['range'] . "m");
+                        // el alcance se guarda en NM, igual que en cargarDatosTerreno()
+                        $coberturas[$sensor]['terreno']['range'] = (float) $infoCoral[$sensor]['primaryMaximumRange'];
+                        $coberturas[$sensor]['terreno']['screening']['range'] = $coberturas[$sensor]['terreno']['range'];
+                        logger(" I>  El alcance definido para el PSR es de " . $coberturas[$sensor]['terreno']['range'] .
+                            "NM / " . ($coberturas[$sensor]['terreno']['range'] * BERTA_MILLA_NAUTICA_EN_METROS) . "m");
                     }
                     logger(" V> Información del terreno procesada (" . round(microtime(true) - $timer, 3) . "s)");
-                    if (false) {
-                        // para la herramienta de cálculo de kmz de matlab
-                        generateMatlabFiles($coberturas[$sensor]['terreno'], false); // $rutaResultados);
-                    }
                 }
 
-                $coberturas[$sensor]['polygons'] = calculosFL($coberturas[$sensor]['terreno'], $fl, $nivelVuelo, $config['cone']);
+                $coberturas[$sensor]['polygons'] = $config['agl']
+                    ? calculosNivelAGL($coberturas[$sensor]['terreno'], $fl, $config['cone'])
+                    : calculosFL($coberturas[$sensor]['terreno'], $fl, $nivelVuelo, $config['cone']);
 
                 if (-1 == $config['max-range']) {
                     logger(" V> Guardando caché para el sensor >{$sensor}< en >{$cache_file}<");
                     crearCarpetaResultados($config['path']['cache'] . $sensor);
-                    file_put_contents($cache_file, json_encode($coberturas[$sensor]['polygons']));
+                    if (!escribirAtomico($cache_file, (string) json_encode(array('firma' => $firma, 'poligonos' => $coberturas[$sensor]['polygons'])))) {
+                        logger(" N> No se pudo guardar la caché >{$cache_file}<, se recalculará la próxima vez");
+                    }
                 }
                 // contornos es false cuando no existe contorno. Eso sucede cuando hemos pedido un
                 // nivel de vuelo que está muy bajo.
@@ -349,6 +638,14 @@ function programaPrincipal(array $config)
                 // si se ha forzado el alcance, la caché está invalidada automáticamente.
             }
 
+            // Un nivel sin cobertura no genera KML, esté por encima o por debajo del radar. Cubre también
+            // cachés antiguas con [] o [[]] y una caché ilegible (json_decode devuelve null).
+            if (!tieneCobertura($coberturas[$sensor]['polygons'])) {
+                logger(" N> Sin cobertura para el sensor >{$sensor}< en " . textoNivel($fl) . ", no se genera KML");
+                $coberturas[$sensor]['polygons'] = false;
+                continue;
+            }
+
             // si estamos en mono cobertura, generamos ya el kml
             if (isset($config['mode']['monoradar']) && $config['mode']['monoradar']) {
                 $rutas = array(
@@ -356,12 +653,32 @@ function programaPrincipal(array $config)
                     'por_sensor' => $config['path']['resultados_mono'] . $sensor . DIRECTORY_SEPARATOR,
                 );
                 $coberturas[$sensor]['normalized'] = KML_normalizePolygonsForKML($coberturas[$sensor]['polygons']);
-                $coberturas[$sensor]['kml'] = KML_normalized2KML($coberturas[$sensor]['normalized'], 1, [$sensor], $fl);
+                $descripcion = KML_descripcion(array(
+                    "Radar" => $sensor,
+                    "Nivel" => KML_formato_nivel($fl),
+                    "Área" => KML_formato_km2(areaElipsoideKm2($coberturas[$sensor]['normalized'])),
+                ));
+                $coberturas[$sensor]['kml'] = KML_normalized2KML($coberturas[$sensor]['normalized'], 1, [$sensor], $fl,
+                    modoAltitudKML(), $descripcion);
 
-                $kml = KML_generate_full_kml($coberturas[$sensor]['kml'], $nivelVuelo);
+                $opciones = etiquetasOpciones($config, false);
+                $kml = KML_generate_full_kml(
+                    $coberturas[$sensor]['kml'],
+                    KML_nombre_documento($sensor, $fl, array_keys($opciones)),
+                    KML_descripcion(array(
+                        "Radar" => $sensor,
+                        "Nivel" => KML_formato_nivel($fl),
+                        "Cálculo" => "monoradar",
+                        "Opciones" => $opciones ? implode(", ", $opciones) : "ninguna",
+                    ))
+                );
                 foreach ($rutas as $val) { // GUARDAR_POR_NIVEL y GUARDAR_POR_RADAR o el que sea
                     crearCarpetaResultados($val);
-                    KML_write($val . $sensor . "-FL", $nivelVuelo, $kml, $config['disable-kmz']);
+                    KML_write($val . $sensor . "-", nombreNivel($fl), $kml, $config['disable-kmz']); // <sensor>-FL005, <sensor>-AGL00500ft
+                }
+                if ($config['altitud-minima'] >= 1) {
+                    altitudMinimaGuardarNivel(altitudMinimaTrabajo($rutas['por_sensor']), altitudMinimaPrefijo(null), $fl,
+                        poligonoDeAnillos($coberturas[$sensor]['polygons']));
                 }
             }
             logger(" D> " . "Info memory_usage(" . convertBytes(memory_get_usage(false)) . ") " .
@@ -370,18 +687,32 @@ function programaPrincipal(array $config)
         if ((isset($config['mode']['multiradar']) && $config['mode']['multiradar'] === true) ||
             (isset($config['mode']['multiradar_unica']) && $config['mode']['multiradar_unica'] === true)
         ) {
-            crearCarpetaResultados($config['path']['resultados_multi'] . $nivelVuelo);
             // @param array $rutas donde se genera el archivo(ENTRADA)
             // @param string $altMode si lo queres absolute o relative(ENTRADA)
             // array($config['path']['resultados_multi'] . $nivelVuelo . DIRECTORY_SEPARATOR)
             // $altMode = "clampToGround"
+            $coberturaAlMenos = null;
             $kml_multi = multicobertura(
                 $coberturas,
                 $fl,
-                $config['mode']
+                $config['mode'],
+                $config['altitud-minima'],
+                $coberturaAlMenos
             );
+            if ($config['altitud-minima'] >= 1) {
+                // con menos de 2 radares con cobertura no hay cálculo multi, pero para K = 1 la cobertura del nivel es
+                // la del único radar que llega (si no, el mapa pondría esos puntos en un nivel más alto)
+                if (false === $kml_multi && 1 == $config['altitud-minima']) {
+                    $conCobertura = array_filter($coberturas, fn($c) => false !== $c['polygons']);
+                    if (1 == count($conCobertura)) {
+                        $coberturaAlMenos = poligonoDeAnillos(reset($conCobertura)['polygons']);
+                    }
+                }
+                altitudMinimaGuardarNivel(altitudMinimaTrabajo($directorioMulti), altitudMinimaPrefijo($config['altitud-minima']),
+                    $fl, $coberturaAlMenos);
+            }
             if ( false === $kml_multi) {
-                logger(" N> No se han generado contornos para el nivel de vuelo >{$nivelVuelo}<");
+                logger(" N> No se han generado contornos para el nivel >" . textoNivel($fl) . "<");
                 continue;
             }
 
@@ -403,11 +734,39 @@ function programaPrincipal(array $config)
 
             }
             $kml_mono = KML_create_folder('monoradar', $kml_mono);
-            $kml_global = KML_generate_full_kml($kml_mono . $kml_multi, $nivelVuelo);
-            crearCarpetaResultados($config['path']['resultados_multi']);
-            KML_write($config['path']['resultados_multi'], $nivelVuelo, $kml_global, $config['disable-kmz']);
+            // leyenda de colores por grado de cobertura, sólo dentro del KMZ; con -u sólo hay la unión y no hace falta
+            $kml_leyenda = "";
+            $adjuntos = array();
+            if (!$config['disable-kmz'] && empty($config['mode']['multiradar_unica'])) {
+                $kml_leyenda = KML_leyenda_overlay();
+                $adjuntos[BERTA_LEYENDA_FICHERO] = KML_leyenda_png();
+            }
+            // el nombre del conjunto es el de su directorio (nombres cortos, con hash si dos conjuntos coinciden),
+            // para poder asociar cada KML cargado en Google Earth con su carpeta
+            $opciones = etiquetasOpciones($config, true);
+            $radaresUnicos = array_values(array_unique($config['sensores']));
+            sort($radaresUnicos);
+            $kml_global = KML_generate_full_kml(
+                $kml_leyenda . $kml_mono . $kml_multi,
+                KML_nombre_documento("Multi " . count($radaresUnicos) . " radares: " . basename(rtrim($directorioMulti, "/\\")),
+                    $fl, array_keys($opciones)),
+                KML_descripcion(array(
+                    "Radares" => implode(", ", $radaresUnicos),
+                    "Nivel" => KML_formato_nivel($fl),
+                    "Cálculo" => empty($config['mode']['multiradar_unica']) ? "multiradar" : "multiradar, sólo cobertura única",
+                    "Opciones" => $opciones ? implode(", ", $opciones) : "ninguna",
+                ))
+            );
+            KML_write($directorioMulti, $nivelVuelo, $kml_global, $config['disable-kmz'], $adjuntos);
         }
     }
+    if (null !== $nivelAnterior) {
+        $progreso->terminado($nivelAnterior);
+    }
+    if (null === $config['trabajador']) {
+        altitudMinimaGenerar($config, $directorioMulti);
+    }
+    $progreso->resumen();
     exit(0);
 }
 
@@ -415,7 +774,7 @@ function calculosFL(array $radar, float $fl, string $nivelVuelo, bool $calculoCo
 {
 
     $hA = $radar['screening']['towerHeight'] + $radar['screening']['terrainHeight'];
-    $flm = $fl * 100 * BERTA_FEET_TO_METERS; // fl en metros
+    $flm = alturaNivelMetros($fl); // fl en metros (geopotencial con --geopotential)
     logger(" D> Altitud del radar: " . round($hA) . "m Altitud de vuelo: " . round($flm) . "m / FL" . $nivelVuelo);
     // DISTINCIÓN DE CASOS 
     if ($flm >= $hA) { // CASO A (nivel de vuelo por encima de la posición del radar)
@@ -423,6 +782,12 @@ function calculosFL(array $radar, float $fl, string $nivelVuelo, bool $calculoCo
         // se devuelve para cada azimut, la distancia más lejana
         logger(" D> calculosFLencimaRadar2");
         $polygons = calculosFLencimaRadar2($radar, $flm);
+        // sin ningún anillo de al menos 3 puntos no hay cobertura (p. ej. alcance que no llega al nivel):
+        // se devuelve false antes de restar el cono
+        if (!tieneCobertura($polygons)) {
+            logger(" I> No existe cobertura para el sensor {$radar['radar']} a FL{$nivelVuelo}");
+            return false;
+        }
 
         if ($calculoCono) {
             $radioConom = ($flm - $hA) * tan(deg2rad($radar['coneOfSilence']));
@@ -444,11 +809,13 @@ function calculosFL(array $radar, float $fl, string $nivelVuelo, bool $calculoCo
 
         logger(" D> calculosFLdebajoRadar2");
         $polygons = calculosFLdebajoRadar2($radar, $flm);
+    }
 
-        if (0 == count($polygons)) {
-            logger(" I> No existe cobertura para el sensor {$radar['radar']} a FL{$nivelVuelo}");
-            return false;
-        }
+    // Igual por encima que por debajo del radar: sin anillos con área no hay cobertura y se devuelve
+    // false (también si el cono lo ha eliminado todo). Un nivel sin cobertura no genera KML.
+    if (!tieneCobertura($polygons)) {
+        logger(" I> No existe cobertura para el sensor {$radar['radar']} a FL{$nivelVuelo}");
+        return false;
     }
 
     return $polygons;

@@ -37,6 +37,75 @@ BERTA
 Google Earth / QGIS / ArcGIS
 ```
 
+## Minimum Coverage Altitude Map
+
+With a flight-level sweep, `--min-altitude[=K]` writes a single map where every point is coloured by the **lowest level of the sweep at which it has coverage**. It is the vector equivalent of PREDICT's minimum visible heights.
+
+```
+php main.php -2 -r "barajas paracuellos1 valladolid" -s 10,400,10 --min-altitude --palette=turbo
+```
+
+* One map per radar (`MONO/<radar>/<radar>-altitud-minima-FL010-400.kmz`) and, with `-2`, one per radar set for the area covered by at least `K` radars (`MULTI/<set>/altitud-minima-k1-FL010-400.kmz`). `K` defaults to 1.
+* One band per level of the sweep: the step of `-s` sets the resolution. Each band's description gives its area and the area covered up to that level.
+* The colour legend is included in KMZ output.
+
+`--palette` chooses the colours, from the lowest level (left) to the highest (right). All are published, widely used colour maps: viridis, plasma, inferno, magma and cividis (matplotlib), turbo (Google), thermal (cmocean), rdylbu and spectral (ColorBrewer, temperature scales), coolwarm (Moreland) and cubehelix (Green).
+
+![Palettes available with --palette](docs/min-altitude-palettes.png)
+
+The sheet is generated with `php tests/measurements/palette_sheet.php`.
+
+## Geopotential Flight Levels (experimental)
+
+By default BERTA computes FL*n* at *n* · 100 ft · 0.3048 m above mean sea level. A flight level is really a
+geopotential height. PREDICT converts it to geometric height with h = r·H / (r − H), r = 6,356,766 m, and
+`--geopotential` makes BERTA do the same (standard QNH):
+
+```
+php main.php -r aspontes -s 100,400,10 --geopotential -O RESULTADOS-geo
+```
+
+* FL100 is computed at 3,049.5 m instead of 3,048 m, and FL400 at 12,215.4 m instead of 12,192 m. The KML
+  altitudes and labels use the same height, and the document name says `geopotencial`.
+* The difference is centimetres below FL050 and grows to 23 m at FL400. It only moves edges set by the radio
+  horizon or by terrain shadows (about +55 m at FL100 for aspontes).
+* It has its own cache (`<radar>-FL<nnn>-geo.json`) and also works with `-j`. Results go to the usual
+  directories, so use `-O` to keep them apart from a default run.
+* Details: [docs/flight-levels-geopotential-height.md](docs/flight-levels-geopotential-height.md).
+
+## AGL Coverage
+
+`--agl` computes coverage at heights above ground level instead of flight levels. `-s` is then in feet AGL,
+and is required:
+
+```
+php main.php -r aspontes -s 100,3000,100 --agl --dted /data/dted
+```
+
+* The terrain is PREDICT's DTED (`--dted`, or the `BERTA_DTED` environment variable). Point it at a root with
+  `level{0,1,2}/srtm.dt{N}/dted`, or at a single DTED tree. Level 2 is preferred, then 1, then 0, then the geoid.
+  The DTED is read as PREDICT reads it, with each post half a post south-east of its nominal position: that
+  reproduces PREDICT's screening heights to a median of 0.03 m.
+* A point is covered when the target, *h* above the terrain, is above the screening's minimum visible height,
+  within slant range and, with `-c`, outside the cone. All three are checked at the target's altitude, which
+  follows the terrain.
+* Only v2 screenings are accepted: older ones were not made with PREDICT's current terrain.
+* Files are named `<radar>-AGL00500ft` (and `AGL00500ft` for multi-radar). KML polygons use
+  `relativeToGround`, with each vertex at the AGL height.
+* The terrain under every radial is read once per radar and process: about 20 s and 1 GB for a 250 NM radar
+  with 720 azimuths. Each level then takes about a second. `-j auto` accounts for that memory.
+* Not combined with `--geopotential` or `--min-altitude`.
+
+## Performance
+
+* **PHP JIT.** When OPcache is available but its JIT is off (the usual CLI setup), `main.php` restarts itself
+  with `opcache.enable_cli=1 opcache.jit=tracing` and passes the same options to the `-j` processes. This needs
+  the `pcntl` extension (not available on Windows). Set `BERTA_JIT=0` to run without it.
+* **Multi-radar.** The overlap zones are computed by incremental refinement. Each zone is only compared with radars
+  whose bounding box touches it, one sweep gives both P∩S and P−S, and the radar is clipped to the zone's box first.
+  30 peninsular radars at FL200, first run on a 4-core Xeon E-2224: 256 s before, 20 s now (refinement 239 s → 7 s).
+  `php tests/measurements/multi_refinement_speed.php FL radar1 radar2 ...` compares it with the previous loop.
+
 ## Use Cases
 
 BERTA is intended for engineers involved in the design and assessment of Air Traffic Management (ATM) surveillance systems, including:

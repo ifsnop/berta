@@ -1,0 +1,81 @@
+[
+    {
+        "radar": "sesolles",
+        "fl": 10,
+        "geotiff": "sesolles_1000ft.tif",
+        "min_iou": 0.995,
+        "min_agreement": 0.998,
+        "max_shift_px": 0,
+        "note": "PREDICT export, 1000 ft, stereographic WGS84 618 m pixels. BERTA on 2026-11-30: agreement 0.9995, IoU 0.9986, shift (0, 0); the 6371 km sphere model (before P2) gave IoU 0.9931."
+    },
+    {
+        "radar": "aspontes",
+        "fl": 0,
+        "geotiff": "aspontes_0ft.tiff",
+        "min_iou": 0.948,
+        "min_agreement": 0.989,
+        "max_shift_px": 0,
+        "note": "PREDICT export, 0 ft, stereographic WGS84 310 m pixels. BERTA on 2026-12-06 (spain.tsk EGM96 screening): agreement 0.9901, IoU 0.9507, shift (0, 0), only BERTA 34 / only PREDICT 7076 px. Lower thresholds than sesolles because PREDICT reaches 0.4-4.4 km beyond the screening's last sea node (see tests/README.md, 'aspontes a 0, 3 y 5 ft'). Catches the sea-level crossing bug in cruces_segmento (radial gaps): that code gave IoU 0.9304, agreement 0.9860."
+    },
+    {
+        "radar": "aspontes",
+        "fl": 0,
+        "height_ft": 3,
+        "geotiff": "aspontes_3ft.tiff",
+        "min_iou": 0.972,
+        "min_agreement": 0.994,
+        "max_shift_px": 0,
+        "note": "PREDICT export, 3 ft, stereographic WGS84 310 m pixels. Not a whole flight level, so BERTA is computed with tests/predict/berta_altura.php (calculosFL at 3 ft). BERTA on 2026-12-06 (spain.tsk EGM96 screening): agreement 0.9946, IoU 0.9742, shift (0, 0), only BERTA 34 / only PREDICT 3813 px. PREDICT reaches about 1.5 km further at the sea edge, as if the target were about 0.9 m higher (see tests/README.md, 'aspontes a 0, 3 y 5 ft')."
+    },
+    {
+        "radar": "aspontes",
+        "fl": 0,
+        "height_ft": 5,
+        "geotiff": "aspontes_5ft.tiff",
+        "min_iou": 0.967,
+        "min_agreement": 0.993,
+        "max_shift_px": 0,
+        "note": "PREDICT export, 5 ft, stereographic WGS84 310 m pixels. Not a whole flight level, so BERTA is computed with tests/predict/berta_altura.php (calculosFL at 5 ft). BERTA on 2026-12-06 (spain.tsk EGM96 screening): agreement 0.9936, IoU 0.9699, shift (0, 0), only BERTA 78 / only PREDICT 4529 px. PREDICT reaches about 1.5 km further at the sea edge, as if the target were about 0.9 m higher (see tests/README.md, 'aspontes a 0, 3 y 5 ft')."
+    },
+    {
+        "radar": "aspontes",
+        "fl": 5,
+        "geotiff": "aspontes_500ft.tiff",
+        "min_iou": 0.995,
+        "min_agreement": 0.998,
+        "max_shift_px": 0,
+        "note": "PREDICT export, 500 ft, stereographic WGS84 525 m pixels, standard QNH. BERTA on 2026-12-07 (spain.tsk EGM96 screening): agreement 0.9993, IoU 0.9956, kappa 0.997, shift (0, 0), only BERTA 355 / only PREDICT 177 px, 93% of mismatches within 1 px of the edge. The ~0.9 m target-height margin seen at 0/3/5 ft would add only ~150 m at the sea edge here, below one pixel."
+    },
+    {
+        "radar": "sesolles",
+        "type": "agl_bands",
+        "geotiff": "sesolles-AGL.tiff",
+        "step_m": 500,
+        "max_km": 470,
+        "min_same": {
+            "sea": 0.91,
+            "land": 0.585
+        },
+        "min_within_one": {
+            "sea": 0.99,
+            "land": 0.925
+        },
+        "note": "PREDICT 2.5D export of the minimum height above terrain, CRSA at level-0 resolution (900 m cells), stereographic WGS84 1153 m pixels: 20 colours in 500 ft bands from 0 to 10,000 ft. Compared with BERTA's gap V - T (perfil_agl) every 500 m along each radial, with tests/predict/berta_agl_bandas.php. BERTA on 2026-12-08: sea same band 0.917, within one band 0.994 (202695 samples); land 0.598 / 0.931 (226825). Land is limited by PREDICT's grid: each cell keeps the maximum minimum visible height over 900 m, and in mountains PREDICT spans a median of 2 bands per 3x3 pixels."
+    },
+    {
+        "radar": "sesolles",
+        "type": "agl_bands",
+        "geotiff": "sesolles-AGL-zoom.tiff",
+        "step_m": 30,
+        "max_km": 40,
+        "min_same": {
+            "sea": 0.97,
+            "land": 0.962
+        },
+        "min_within_one": {
+            "sea": 0.999,
+            "land": 0.999
+        },
+        "note": "Same PREDICT 2.5D minimum-AGL product on a fine grid about 25 km around the radar (Montseny), stereographic WGS84 64 m pixels; sampled every 30 m. BERTA on 2026-12-08: land same band 0.964, within one band 1.000 (467027 samples); sea 0.985 / 1.000 (1841). Band boundaries fit 2-4 m below nominal; 80% of mismatches are within 10 m of a boundary. The land threshold 0.962 catches DTED read without the half-post shift (GridRegistration::Point gave 0.9602)."
+    }
+]

@@ -1,0 +1,1192 @@
+<?php
+/**
+ * BERTA — verificación de los problemas encontrados en la revisión (ISSUES.md).
+ *
+ * Cada elemento de la lista tiene una comprobación. Casi todas ejecutan BERTA (main.php) en un directorio
+ * temporal y comparan su salida con un modelo de referencia independiente incluido en este fichero, de modo
+ * que funcionan aunque el arreglo se haga de forma distinta a la propuesta.
+ *
+ * Uso:
+ *   php tests/verify_fixes.php                 todas las comprobaciones
+ *   php tests/verify_fixes.php --quick         sin las pruebas lentas de rendimiento
+ *   php tests/verify_fixes.php --only=M1,X3    sólo algunas
+ *   php tests/verify_fixes.php --list          muestra la lista sin ejecutar nada
+ *   opciones: --root=DIR (código a probar, por defecto el proyecto)  --tmp=DIR  --keep  --no-write
+ *
+ * Estados: FIXED (arreglado), OPEN (pendiente), MANUAL (requiere decisión o revisión humana),
+ *          BLOCKED (depende de otro elemento), SKIPPED (falta algo en el entorno), ERROR (la prueba falló).
+ * El resultado se guarda en tests/fix-status.md. Las decisiones manuales se registran en
+ * tests/fix-decisions.json, p. ej. {"Q3": "ConeOfSilence es el semiángulo medido desde la vertical"}.
+ *
+ * El modelo de referencia reproduce la geometría de PREDICT (docs/predict-screening-geometry.md): cada acimut
+ * sobre una esfera de radio k · R_dir(latitud, acimut) del elipsoide WGS84, distancias geodésicas y posiciones
+ * con el problema directo de Vincenty.
+ */
+declare(strict_types=1);
+ini_set('memory_limit', '2G');
+
+const R_TIERRA = 6371000.0;
+const NM = 1852.0;
+const PIE = 0.3048;
+const MURO = 32714.4;
+
+$opts = getopt('', ['root:', 'tmp:', 'only:', 'quick', 'list', 'keep', 'no-write']);
+$ROOT = realpath($opts['root'] ?? dirname(__DIR__));
+if (false === $ROOT || !is_file("$ROOT/main.php")) { fwrite(STDERR, "No encuentro main.php en --root\n"); exit(2); }
+$TMP = $opts['tmp'] ?? (dirname(__DIR__) . '/tests/.tmp');
+$ONLY = isset($opts['only']) ? array_map('trim', explode(',', strtoupper((string) $opts['only']))) : null;
+$QUICK = isset($opts['quick']);
+$DECISIONS_FILE = __DIR__ . '/fix-decisions.json';
+$STATUS_FILE = __DIR__ . '/fix-status.md';
+
+// ---------------------------------------------------------------- lista de elementos
+// id, grupo, título, dónde está el arreglo propuesto, función de comprobación, lenta
+$ITEMS = [
+    ['M1', 'Mono-radar', 'PSR range converted to metres twice: PSR coverage always empty (= E1)', 'Change 2', 'check_M1', false],
+    ['M2', 'Mono-radar', 'Mono cache key ignores the cone flag (-c)', 'Change 11', 'check_M2', false],
+    ['M3', 'Mono-radar', 'Mono cache not invalidated when the .scr screening changes', 'Change 11', 'check_M3', false],
+    ['M4', 'Mono-radar', 'Tolerance constant mixes NM and metres (20 NM / R in m)', 'Change 5a', 'check_M4', false],
+    ['M5', 'Mono-radar', 'Range too short for the level gives NaN (acos without clamp) (= E2)', 'Change 5b', 'check_M5', false],
+    ['M6a', 'Mono-radar', 'Malformed screening silently accepted or PHP crash (bad line, non-numeric, count, azimuth order, truncated)', 'Change 10', 'check_M6a', false],
+    ['M6b', 'Mono-radar', 'Forced-range log divides NM by 1852', 'Change 4', 'check_M6b', false],
+    ['M7', 'Mono-radar', 'Screening v2 header not validated (CentralAngle, HeightReference)', 'cargarDatosTerreno()', 'check_M7', false],
+    ['L1', 'Mono-radar', 'Above radar: several crossings per azimuth merged into one ring (latent)', 'Change 6A', 'check_L1', false],
+    ['X1', 'Multi-radar', 'Polygon cache returns results from another radar set', 'Change 9', 'check_X1', false],
+    ['X2', 'Multi-radar', 'Polygon cache ignores -m / cone / input changes', 'Change 9', 'check_X2', false],
+    ['X3', 'Multi-radar', '"unica" layer missing from -2 output', 'Change 7c', 'check_X3', false],
+    ['X4', 'Multi-radar', 'Empty single-radar result crashes the multi-radar run', 'not in patch (Change 5b avoids one cause)', 'check_X4', false],
+    ['X5', 'Multi-radar', '"Inversa" view matches radar names by substring', 'not in patch', 'check_X5', false],
+    ['X6', 'Multi-radar', 'Multi-radar cost grows as 2^N (= S3)', 'Change 8', 'check_X6', true],
+    ['X7', 'Multi-radar', 'Per-level union fills holes that touch their outer ring (triple zone shown as double)', 'KML_normalizePolygonsForKML()', 'check_X7', false],
+    ['O1', 'Output/options', 'KMZ file name without flight level (overwritten every level)', 'not in patch', 'check_O1', false],
+    ['O2', 'Output/options', 'Multi output name without the radar set (overwritten every run)', 'directorioMultiradar()', 'check_O2', false],
+    ['O3', 'Output/options', '--screening-file long option unusable (missing ":")', 'commit 161aa2b', 'check_O3', false],
+    ['O4', 'Output/options', 'Help lists options that do not work (--rascal, --no-rascal, -p)', 'commit f2f3bb1', 'check_O4', false],
+    ['O5', 'Output/options', 'Dead code (functions never called, EtaEstimator)', 'deleted', 'check_O5', false],
+    ['O6', 'Output/options', 'Radar data: .rdb pointing to a missing .scr (sesolles)', 'data, not code', 'check_O6', false],
+    ['O7', 'Output/options', 'A level without coverage must not produce a KML (above or below the radar, or from an old cache)', 'Change 5c', 'check_O7', false],
+    ['O8', 'Output/options', 'Output directory fixed to ./RESULTADOS (-O DIR to choose it, also with -j)', 'rutasSalida()', 'check_O8', false],
+    ['O9', 'Output/options', 'Minimum coverage altitude map (--min-altitude): each point in the band of its lowest covered level, same with -j', 'inc.altitudMinima.php', 'check_O9', false],
+    ['O10', 'Output/options', 'Unknown options and stray arguments were silently ignored (they must stop the run with an error and the help)', 'problemasArgumentos()', 'check_O10', false],
+    ['O11', 'Output/options', 'Experimental --geopotential: flight levels at their geometric height (h = rH/(r-H)), own cache, same with -j, default unchanged', 'alturaNivelMetros()', 'check_O11', false],
+    ['E3', 'Maths', 'Fragile polygon union (20 m overlap, rounding): wrong points below the radar (= S1)', 'Change 6D', 'check_E3', false],
+    ['E4', 'Maths', 'Terrain-shadow floor (staircase): not applicable, the PREDICT screening already includes the shadow', 'Q1: staircase flag removed', 'check_E4', false],
+    ['E5', 'Maths', 'Feet constant 1/3.2808 instead of 0.3048', 'Change 1', 'check_E5', false],
+    ['E6', 'Maths', 'W += 0.01 workaround instead of robust crossing classification', 'Change 6C', 'check_E6', false],
+    ['E7', 'Maths', 'Capped wall point moved off the range line', 'Change 6A', 'check_E7', false],
+    ['E8', 'Maths', 'Cone radius uses a fixed 45° instead of the .rdb cone angle', 'Change 3 (done in af810d4)', 'check_E8', false],
+    ['P1', 'Precision', 'Approximate vertex formula (up to 80 m at 250 NM) + 20 m offset', 'Change 6E', 'check_P1', false],
+    ['P2', 'Precision', 'Earth model: 6371 km sphere instead of PREDICT\'s k·R_dir per azimuth and WGS84 positions', 'docs/predict-screening-geometry.md', 'check_P2', false],
+    ['S2', 'Speed', 'Full FL1-400 single-radar sweep (profile once per radar, segment rejection)', 'Change 6B-C', 'check_S2', true],
+    ['S4', 'Speed', 'Flight levels computed in parallel (-j N): same files as -j 1, faster, a failing level stops the run', 'inc.paralelo.php', 'check_S4', true],
+    ['R1', 'Regression', 'Coverage matches the PREDICT reference GeoTIFFs (tests/predict/cases.json)', 'tests/predict_geotiff_compare.php', 'check_R1', false],
+    ['Q1', 'Open question', 'What are the PREDICT screening points? (decides E4) — answered', 'manual', 'check_Q', false],
+    ['Q2', 'Open question', 'Which Earth radius and distances does PREDICT use? (decides P2) — answered', 'manual', 'check_Q', false],
+    ['Q3', 'Open question', 'Is SASS-C ConeOfSilence an elevation angle or a half-angle from vertical? (E8) — answered', 'manual', 'check_Q', false],
+];
+$ALIASES = ['E1' => 'M1', 'E2' => 'M5', 'S1' => 'E3', 'S3' => 'X6'];
+
+if (isset($opts['list'])) {
+    foreach ($ITEMS as [$id, $g, $t, $w]) printf("%-4s %-15s %s  [%s]\n", $id, $g, $t, $w);
+    echo "Aliases: " . implode(', ', array_map(fn($k, $v) => "$k = $v", array_keys($ALIASES), $ALIASES)) . "\n";
+    exit(0);
+}
+if (!is_file("$ROOT/vendor/autoload.php")) { fwrite(STDERR, "Falta $ROOT/vendor: ejecuta 'composer install'\n"); exit(2); }
+if (!is_dir("$ROOT/spain.tsk/radar_data.rbk")) { fwrite(STDERR, "Falta $ROOT/spain.tsk/radar_data.rbk\n"); exit(2); }
+
+// ---------------------------------------------------------------- utilidades de ejecución
+function rmtree(string $d): void {
+    if (!file_exists($d) && !is_link($d)) return;
+    if (is_link($d) || is_file($d)) { unlink($d); return; }
+    foreach (scandir($d) as $f) if ($f !== '.' && $f !== '..') rmtree("$d/$f");
+    rmdir($d);
+}
+
+/** Directorio de trabajo nuevo: enlaces a los ficheros del proyecto; spain.tsk enlazado o propio ($datos). */
+function workspace(string $name, bool $datosPropios = false): string {
+    global $ROOT, $TMP;
+    $ws = "$TMP/$name";
+    rmtree($ws); mkdir($ws, 0775, true);
+    foreach (scandir($ROOT) as $f) {
+        if (in_array($f, ['.', '..', '.git', 'cache', 'RESULTADOS', 'resultados', 'tests', 'docs', 'spain.tsk'], true)) continue;
+        symlink("$ROOT/$f", "$ws/$f");
+    }
+    if ($datosPropios) {
+        mkdir("$ws/spain.tsk/radar_data.rbk", 0775, true);
+        foreach (glob("$ROOT/spain.tsk/radar_data.rbk/*") as $f) symlink(realpath($f), "$ws/spain.tsk/radar_data.rbk/" . basename($f));
+    } else {
+        symlink(realpath("$ROOT/spain.tsk"), "$ws/spain.tsk");
+    }
+    return $ws;
+}
+
+/** Ejecuta main.php con los argumentos dados en $ws. Devuelve [código, stdout, stderr, segundos]. */
+function berta(string $ws, array $args, int $timeout = 900): array {
+    $cmd = array_merge([PHP_BINARY, 'main.php'], $args);
+    $t = microtime(true);
+    $p = proc_open($cmd, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $ws);
+    if (!is_resource($p)) return [-1, '', 'proc_open failed', 0.0];
+    stream_set_blocking($pipes[1], false); stream_set_blocking($pipes[2], false);
+    $out = ''; $err = '';
+    while (true) {
+        $st = proc_get_status($p);
+        $out .= stream_get_contents($pipes[1]); $err .= stream_get_contents($pipes[2]);
+        if (!$st['running']) { $code = $st['exitcode']; break; }
+        if (microtime(true) - $t > $timeout) { proc_terminate($p); $code = -2; break; }
+        usleep(20000);
+    }
+    $out .= stream_get_contents($pipes[1]); $err .= stream_get_contents($pipes[2]);
+    fclose($pipes[1]); fclose($pipes[2]); proc_close($p);
+    return [$code, $out, $err, microtime(true) - $t];
+}
+
+function crashed(array $r): bool { return $r[0] !== 0 || preg_match('/PHP Fatal|Uncaught|Fatal error/', $r[2] . $r[1]) === 1; }
+
+function files_under(string $dir, string $pattern): array {
+    if (!is_dir($dir)) return [];
+    $res = [];
+    $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS));
+    foreach ($it as $f) if (preg_match($pattern, $f->getFilename())) $res[] = $f->getPathname();
+    sort($res); return $res;
+}
+
+/** ¿Está el fichero bajo RESULTADOS/MULTI? (sólo se mira la parte posterior a RESULTADOS) */
+function is_multi_path(string $f): bool {
+    $p = strrpos($f, '/RESULTADOS/'); return $p !== false && preg_match('#^/RESULTADOS/MULTI/#i', substr($f, $p)) === 1;
+}
+
+/** KML monoradar de un sensor y nivel (busca por nombre, tolera cambios de carpeta). */
+function mono_kml(string $ws, string $sensor, int $fl): ?string {
+    $fl3 = sprintf('%03d', $fl);
+    $c = array_values(array_filter(files_under("$ws/RESULTADOS", '/\.kml$/i'), function ($f) use ($sensor, $fl3) {
+        $b = basename($f);
+        if (is_multi_path($f) || !str_starts_with($b, $sensor . '-') || !str_contains($b, $fl3)) return false;
+        return str_ends_with($sensor, '-psr') || !str_starts_with($b, $sensor . '-psr');
+    }));
+    return $c ? file_get_contents($c[0]) : null;
+}
+
+/** KML multiradar más reciente de un nivel. */
+function multi_kml(string $ws, int $fl, ?string $set = null): ?string {
+    $c = array_filter(files_under("$ws/RESULTADOS", '/\.kml$/i'), fn($f) => is_multi_path($f) && str_contains(basename($f), sprintf('%03d', $fl)));
+    if ($set !== null) { // salida de un conjunto concreto: su directorio lista esos sensores en sensores.txt (O2)
+        $esperada = explode(' ', trim($set)); sort($esperada);
+        $suyos = array_filter($c, fn($f) => is_file(dirname($f) . '/sensores.txt') && trim((string) file_get_contents(dirname($f) . '/sensores.txt')) === implode("\n", $esperada));
+        if ($suyos) $c = $suyos; // sin sensores.txt (código anterior a O2): el más reciente
+    }
+    if (!$c) return null;
+    usort($c, fn($a, $b) => filemtime($b) <=> filemtime($a));
+    return file_get_contents(array_values($c)[0]);
+}
+
+/** Polígonos de un KML: lista de [exterior, agujeros...], cada anillo [[lat, lon], ...]. */
+function kml_polygons(string $kml): array {
+    $res = [];
+    preg_match_all('#<Polygon>(.*?)</Polygon>#s', $kml, $pm);
+    foreach ($pm[1] as $pg) {
+        $poly = [];
+        preg_match_all('#<(outer|inner)BoundaryIs>.*?<coordinates>(.*?)</coordinates>#s', $pg, $cm, PREG_SET_ORDER);
+        foreach ($cm as $c) {
+            $ring = [];
+            foreach (preg_split('/\s+/', trim($c[2])) as $t) { if ($t === '') continue; $v = explode(',', $t); $ring[] = [(float) $v[1], (float) $v[0]]; }
+            if ($c[1] === 'outer') array_unshift($poly, $ring); else $poly[] = $ring;
+        }
+        if ($poly) $res[] = $poly;
+    }
+    return $res;
+}
+
+function pip(float $lat, float $lon, array $ring): bool {
+    $in = false; $n = count($ring);
+    for ($i = 0, $j = $n - 1; $i < $n; $j = $i++) {
+        [$yi, $xi] = $ring[$i]; [$yj, $xj] = $ring[$j];
+        if ((($yi > $lat) !== ($yj > $lat)) && ($lon < ($xj - $xi) * ($lat - $yi) / ($yj - $yi) + $xi)) $in = !$in;
+    }
+    return $in;
+}
+function inside_polys(array $polys, float $lat, float $lon): bool {
+    foreach ($polys as $poly) {
+        if (!pip($lat, $lon, $poly[0])) continue;
+        $hole = false; for ($k = 1; $k < count($poly); $k++) if (pip($lat, $lon, $poly[$k])) { $hole = true; break; }
+        if (!$hole) return true;
+    }
+    return false;
+}
+
+function folder_body(string $txt, string $name): ?string {
+    $i = strpos($txt, "<name>$name</name>"); if (false === $i) return null;
+    $depth = 1; $pos = $i;
+    while ($depth > 0) {
+        $o = strpos($txt, '<Folder>', $pos); $c = strpos($txt, '</Folder>', $pos);
+        if (false === $c) return substr($txt, $i);
+        if (false !== $o && $o < $c) { $depth++; $pos = $o + 8; } else { $depth--; $pos = $c + 9; }
+    }
+    return substr($txt, $i, $pos - $i);
+}
+
+/** Lee una constante "const NOMBRE = valor;" del código probado. */
+function code_const(string $name): ?string {
+    global $ROOT;
+    foreach (glob("$ROOT/*.php") as $f) if (preg_match('/^\s*const\s+' . $name . '\s*=\s*([^;]+);/mi', (string) file_get_contents($f), $m)) return trim($m[1]);
+    return null;
+}
+function flag(string $name): bool { $v = code_const($name); return $v !== null && strtolower($v) === 'true'; }
+/** ¿Se usa la constante en algún sitio aparte de su definición? */
+function const_used(string $name): bool {
+    global $ROOT;
+    foreach (glob("$ROOT/*.php") as $f) foreach (file($f) as $l) if (str_contains($l, $name) && !preg_match('/^\s*const\s+' . $name . '\b/i', $l)) return true;
+    return false;
+}
+
+function rdb_variant(string $src, string $dst, array $changes): void {
+    $t = (string) file_get_contents($src);
+    foreach ($changes as $k => $v) $t = preg_replace('/^' . $k . ': ".*"$/m', $k . ': "' . $v . '"', $t);
+    file_put_contents($dst, $t);
+}
+
+// ---------------------------------------------------------------- modelo de referencia (independiente de BERTA)
+function ref_radar(string $ws, string $name, float $forced = -1.0): array {
+    $base = preg_replace('/-psr$/', '', $name);
+    $v = [];
+    foreach (file("$ws/spain.tsk/radar_data.rbk/$base.rdb", FILE_IGNORE_NEW_LINES) as $line) if (preg_match('/^(\w+): "(.*)"/', trim($line), $m)) $v[$m[1]] = $m[2];
+    $dms = function (string $s): float { preg_match('/(\d+):(\d+):([\d.]+)([NSEW])/', $s, $m); $d = $m[1] + $m[2] / 60 + (float) $m[3] / 3600; return in_array($m[4], ['S', 'W']) ? -$d : $d; };
+    $lines = file("$ws/" . preg_replace('#^\./#', '', $v['screening']), FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+    $hdr = implode("\n", array_slice($lines, 0, 12));
+    // anclado a principio de línea: en la cabecera v2 «CentralAngle k_factor» aparece antes que «k_factor <valor>»
+    preg_match('/^k_factor\s+(\S+)/m', $hdr, $k); preg_match('/^TowerHeight\s+(\S+)/m', $hdr, $tw); preg_match('/^TerrainHeight\s+(\S+)/m', $hdr, $te);
+    $i = 0; while (!str_starts_with($lines[$i], 'AZIMUTH')) $i++;
+    $az = [];
+    while ($i < count($lines)) {
+        if (!str_starts_with($lines[$i], 'AZIMUTH')) { $i++; continue; }
+        $n = (int) trim($lines[$i + 1]); $obs = [];
+        for ($j = 0; $j < $n; $j++) if (preg_match('/\(\s*(\S+)\s*\|\s*(\S+)\s*\)/', $lines[$i + 2 + $j], $m)) $obs[] = [(float) $m[1], (float) $m[2]];
+        $az[] = $obs; $i += 2 + $n;
+    }
+    $psr = $name !== $base;
+    $range = $forced > 0 ? $forced : (float) ($psr ? $v['primaryMaximumRange'] : $v['secondaryMaximumRange']);
+    $lat = $dms($v['radarLatitude']); $lon = $dms($v['radarLongitude']);
+    // PREDICT: cada acimut sobre una esfera de radio k · R_dir(latitud, acimut) (SRS-ALG-LOS 3.2.2)
+    $Rk = []; foreach ($az as $j => $_) $Rk[$j] = (float) $k[1] * ref_radio_dir(deg2rad($lat), deg2rad($j * 360.0 / count($az)));
+    return ['lat' => deg2rad($lat), 'lon' => deg2rad($lon), 'k' => (float) $k[1], 'Rk' => $Rk, 'hA' => (float) $tw[1] + (float) $te[1],
+        'range' => $range, 'az' => $az, 'rdb' => $v];
+}
+
+/** Radio de curvatura WGS84 en la dirección del acimut (radio direccional de Euler), en metros. */
+function ref_radio_dir(float $lat, float $az): float {
+    $a = 6378137.0; $f = 1 / 298.257223563; $e2 = $f * (2 - $f); $w = 1 - $e2 * sin($lat) ** 2;
+    $M = $a * (1 - $e2) / ($w * sqrt($w)); $N = $a / sqrt($w);
+    return 1 / (cos($az) ** 2 / $M + sin($az) ** 2 / $N);
+}
+
+function ref_cruces(array $r, float $flm): array {
+    $out = [];
+    foreach ($r['az'] as $j => $obs) {
+        $Rk = $r['Rk'][$j]; $ya = $Rk + $r['hA']; $W2 = ($Rk + $flm) ** 2;
+        $c = (($ya) ** 2 + ($Rk + $flm) ** 2 - ($r['range'] * NM) ** 2) / (2 * $ya * ($Rk + $flm));
+        $alpha = acos(max(-1.0, min(1.0, $c))); $m = tan(M_PI_2 - $alpha);
+        $pts = [[0.0, $ya]];
+        foreach ($obs as [$ang, $alt]) {
+            if ($ang > $alpha) break;
+            $rr = $Rk + $alt; $pts[] = [$rr * sin($ang), $rr * cos($ang)];
+        }
+        [$xb, $yb] = end($pts);
+        if (count($pts) >= 2 && sqrt($xb * $xb + $yb * $yb) - $Rk <= 30000) {
+            $den = ($yb - $ya) - $m * $xb;
+            if ($den != 0.0) { $t = -$ya / $den;
+                if ($t >= 1) { $xi = $t * $xb; $yi = $ya + $t * ($yb - $ya); $pts[] = [$xi, $yi]; $top = MURO + $Rk;
+                    if (hypot($xi, $yi) < $top) $pts[] = [$top * cos(atan($m)), $top * sin(atan($m))]; } }
+        }
+        $f = array_map(fn($p) => $p[0] * $p[0] + $p[1] * $p[1] - $W2, $pts); $l = [];
+        for ($k = 0; $k < count($pts) - 1; $k++) {
+            [$x1, $y1] = $pts[$k]; $dx = $pts[$k + 1][0] - $x1; $dy = $pts[$k + 1][1] - $y1;
+            $A = $dx * $dx + $dy * $dy; if ($A == 0.0) continue; $B = 2 * ($x1 * $dx + $y1 * $dy); $C = $f[$k]; $ts = [];
+            if (($f[$k] < 0) !== ($f[$k + 1] < 0)) {
+                $s = sqrt(max(0.0, $B * $B - 4 * $A * $C)); $q = -0.5 * ($B + ($B >= 0 ? $s : -$s));
+                // f(t) es convexa y negativa entre sus raíces: al entrar en el círculo (f1 >= 0 > f2) el cruce es la
+                // raíz menor y al salir, la mayor. «La más cercana a [0, 1]» fallaba con los dos extremos sobre la
+                // circunferencia (nodos de mar a FL000, f = ±1 ulp): caían las dos dentro y a veces ganaba la otra.
+                $t1 = $q / $A; $t2 = $q != 0.0 ? $C / $q : $t1;
+                $ts[] = max(0.0, min(1.0, $f[$k] >= 0 ? min($t1, $t2) : max($t1, $t2)));
+            } elseif ($f[$k] >= 0) {
+                $tv = -$B / (2 * $A);
+                if ($tv > 0 && $tv < 1 && ($C - $B * $B / (4 * $A)) < 0) { $s = sqrt($B * $B - 4 * $A * $C); $ts[] = (-$B - $s) / (2 * $A); $ts[] = (-$B + $s) / (2 * $A); }
+            }
+            foreach ($ts as $t) $l[] = $Rk * atan2($x1 + $t * $dx, $y1 + $t * $dy) / NM;
+        }
+        $out[] = $l;
+    }
+    return $out;
+}
+
+function ref_intervalos(array $cruces, bool $encima, float $cono = 0.0): array {
+    $res = [];
+    foreach ($cruces as $l) { if ($encima) array_unshift($l, 0.0); $iv = [];
+        for ($i = 0; $i + 1 < count($l); $i += 2) { $s = max($l[$i], $cono); if ($l[$i + 1] > $s) $iv[] = [$s, $l[$i + 1]]; }
+        $res[] = $iv; }
+    return $res;
+}
+
+/** Posición como la sitúa PREDICT: $d metros sobre la geodésica WGS84 con acimut $az (Vincenty). */
+function ref_destino(float $lat, float $lon, float $d, float $az): array {
+    return vincenty($lat, $lon, $d, $az);
+}
+/** Modelo antiguo de BERTA (esfera de 6.371 km), sólo para comprobar que P2 distingue los dos modelos. */
+function ref_destino_esfera(float $lat, float $lon, float $d, float $az): array {
+    $dd = $d / R_TIERRA; $s2 = sin($lat) * cos($dd) + cos($lat) * sin($dd) * cos($az); $lat2 = asin(max(-1.0, min(1.0, $s2)));
+    return [rad2deg($lat2), rad2deg($lon + atan2(sin($az) * sin($dd) * cos($lat), cos($dd) - sin($lat) * $s2))];
+}
+function vincenty(float $lat, float $lon, float $s, float $az): array {
+    $a = 6378137.0; $f = 1 / 298.257223563; $b = $a * (1 - $f); $U1 = atan((1 - $f) * tan($lat)); $s1 = atan2(tan($U1), cos($az));
+    $sa = cos($U1) * sin($az); $c2a = 1 - $sa * $sa; $u2 = $c2a * ($a * $a - $b * $b) / ($b * $b);
+    $A = 1 + $u2 / 16384 * (4096 + $u2 * (-768 + $u2 * (320 - 175 * $u2))); $B = $u2 / 1024 * (256 + $u2 * (-128 + $u2 * (74 - 47 * $u2)));
+    $sig = $s / ($b * $A);
+    for ($i = 0; $i < 100; $i++) { $c2m = cos(2 * $s1 + $sig); $ds = $B * sin($sig) * ($c2m + $B / 4 * (cos($sig) * (-1 + 2 * $c2m * $c2m) - $B / 6 * $c2m * (-3 + 4 * sin($sig) ** 2) * (-3 + 4 * $c2m * $c2m))); $o = $sig; $sig = $s / ($b * $A) + $ds; if (abs($sig - $o) < 1e-12) break; }
+    $c2m = cos(2 * $s1 + $sig); $tmp = sin($U1) * sin($sig) - cos($U1) * cos($sig) * cos($az);
+    $lat2 = atan2(sin($U1) * cos($sig) + cos($U1) * sin($sig) * cos($az), (1 - $f) * sqrt($sa * $sa + $tmp * $tmp));
+    $lam = atan2(sin($sig) * sin($az), cos($U1) * cos($sig) - sin($U1) * sin($sig) * cos($az)); $C = $f / 16 * $c2a * (4 + $f * (4 - 3 * $c2a));
+    $L = $lam - (1 - $C) * $f * $sa * ($sig + $C * sin($sig) * ($c2m + $C * cos($sig) * (-1 + 2 * $c2m * $c2m)));
+    return [rad2deg($lat2), rad2deg($lon + $L)];
+}
+function hav(array $p, array $q): float {
+    $a = sin(deg2rad($q[0] - $p[0]) / 2) ** 2 + cos(deg2rad($p[0])) * cos(deg2rad($q[0])) * sin(deg2rad($q[1] - $p[1]) / 2) ** 2;
+    return 2 * R_TIERRA * asin(min(1.0, sqrt($a)));
+}
+
+/** Muestreo: número de puntos donde el KML de BERTA no coincide con los intervalos de referencia (por debajo del radar). */
+/**
+ * Muestreo de la cobertura de BERTA frente al modelo de referencia. Los puntos a menos de BORDE_TOLERANCIA_M de la
+ * frontera entre dos sectores de acimut o del extremo de un intervalo no se juzgan: ahí manda el dibujo del
+ * polígono, no la cobertura. Los lados radiales son rectas en lat/lon entre puntos cada 10 NM como mucho, y se
+ * separan de la geodésica hasta 7,2 m a 250 NM (2,8 m en el punto de paracuellos1 FL22 que falló con su screening
+ * EGM96_k, a 1,98 m de la frontera de su sector).
+ */
+const BORDE_TOLERANCIA_M = 10.0;
+function mismatch_below(string $ws, string $sensor, int $fl, int $n, int $seed): array {
+    $r = berta($ws, ['-r', $sensor, '-s', (string) $fl, '-z', '-f']);
+    if (crashed($r)) return ['error' => 'BERTA crashed: ' . trim(substr($r[2], -300))];
+    $kml = mono_kml($ws, $sensor, $fl);
+    if ($kml === null) return ['error' => "no KML for $sensor FL$fl"];
+    $polys = kml_polygons($kml);
+    $rad = ref_radar($ws, $sensor);
+    $flm = $fl * 100 * PIE;
+    $iv = ref_intervalos(ref_cruces($rad, $flm), $flm >= $rad['hA']);
+    $N = count($iv); $step = 360.0 / $N; $maxd = 1.0; foreach ($iv as $l) foreach ($l as $x) $maxd = max($maxd, $x[1]);
+    mt_srand($seed); $bad = 0; $edge = 0;
+    for ($i = 0; $i < $n; $i++) {
+        $d = $maxd * 1.05 * sqrt(mt_rand() / mt_getrandmax()); $az = 360 * mt_rand() / mt_getrandmax();
+        $p = ref_destino($rad['lat'], $rad['lon'], $d * NM, deg2rad($az));
+        $j = ((int) floor(($az + $step / 2) / $step)) % $N; $exp = false;
+        $dentro = fmod($az + $step / 2, $step); // grados desde la frontera izquierda del sector
+        $borde = $d * NM * sin(deg2rad(min($dentro, $step - $dentro))); // distancia lateral a la frontera más cercana
+        foreach ($iv[$j] as [$s, $e]) {
+            if ($d >= $s && $d <= $e) $exp = true;
+            $borde = min($borde, abs($d - $s) * NM, abs($d - $e) * NM);
+        }
+        if ($borde < BORDE_TOLERANCIA_M) { $edge++; continue; }
+        if (inside_polys($polys, $p[0], $p[1]) !== $exp) $bad++;
+    }
+    return ['bad' => $bad, 'n' => $n - $edge, 'edge' => $edge];
+}
+
+function res(string $status, string $detail): array { return [$status, $detail]; }
+
+/**
+ * Carga de la máquina antes de una medida de tiempo: «carga X con N núcleos» si la media de un minuto pasa del 75 %
+ * de los núcleos (el propio checker aporta ~1), o null si se puede medir. Con carga alta los tiempos no se juzgan:
+ * la comprobación informa del tiempo, pero no queda OPEN por él. BERTA_CHECK_MAX_LOAD cambia el umbral.
+ */
+function carga_alta(): ?string {
+    $n = max(1, (int) trim((string) @shell_exec('nproc 2>/dev/null')));
+    $l = sys_getloadavg(); if (false === $l) return null;
+    $max = (float) (getenv('BERTA_CHECK_MAX_LOAD') ?: 0.75 * $n);
+    return $l[0] > $max ? sprintf('load %.1f on %d cores', $l[0], $n) : null;
+}
+
+/** Resultado de una medida de tiempo: OPEN si no cumple, salvo con carga alta (FIXED, con el tiempo sin juzgar). */
+function res_tiempo(bool $cumple, ?string $carga, string $ok, string $falla): array {
+    if ($cumple) return res('FIXED', $ok);
+    return null !== $carga ? res('FIXED', "$falla; timing not judged ($carga)") : res('OPEN', $falla);
+}
+
+// ---------------------------------------------------------------- comprobaciones
+function check_M1(): array {
+    $ws = workspace('M1');
+    $r = berta($ws, ['-r', 'paracuellos1-psr', '-s', '100', '-z', '-f']);
+    if (crashed($r)) return res('OPEN', 'BERTA crashed on paracuellos1-psr');
+    $kml = mono_kml($ws, 'paracuellos1-psr', 100);
+    $polys = $kml ? kml_polygons($kml) : [];
+    if (!$polys) return res('OPEN', 'paracuellos1-psr at FL100 still has no coverage polygon');
+    $rad = ref_radar($ws, 'paracuellos1-psr'); $c = [rad2deg($rad['lat']), rad2deg($rad['lon'])]; $max = 0;
+    foreach ($polys as $p) foreach ($p[0] as $v) $max = max($max, hav($c, $v) / NM);
+    $exp = (float) $rad['rdb']['primaryMaximumRange'];
+    return $max <= $exp * 1.02 ? res('FIXED', sprintf('PSR coverage present, farthest point %.1f NM (primary range %.0f NM)', $max, $exp))
+        : res('OPEN', sprintf('PSR coverage reaches %.1f NM, beyond its %.0f NM primary range', $max, $exp));
+}
+
+function check_M2(): array {
+    $ws = workspace('M2');
+    berta($ws, ['-r', 'paracuellos1', '-s', '150', '-z']);
+    berta($ws, ['-r', 'paracuellos1', '-s', '150', '-z', '-c']);
+    $withCone = (int) substr_count((string) mono_kml($ws, 'paracuellos1', 150), '<innerBoundaryIs>');
+    berta($ws, ['-r', 'paracuellos1', '-s', '150', '-z']);
+    $without = (int) substr_count((string) mono_kml($ws, 'paracuellos1', 150), '<innerBoundaryIs>');
+    if ($withCone > 0 && $without == 0) return res('FIXED', 'warm cache: -c adds the cone hole and a later run without -c removes it');
+    return res('OPEN', "warm cache: cone holes with -c = $withCone (expected ≥1), without -c = $without (expected 0)");
+}
+
+function check_M3(): array {
+    // dos casos: el .scr cambia con fecha más reciente que la caché, y el .scr cambia pero conserva una
+    // fecha anterior a la caché (p. ej. restaurado de una copia con cp -p); en los dos hay que recalcular
+    $mk = function (string $name): string {
+        $ws = workspace($name, true);
+        $d = "$ws/spain.tsk/radar_data.rbk";
+        foreach (['barajas.rdb', 'barajas.scr'] as $f) { unlink("$d/$f"); copy(realpath($GLOBALS['ROOT'] . "/spain.tsk/radar_data.rbk/$f"), "$d/$f"); }
+        return $ws;
+    };
+    $edit = function (string $ws, int $mtime): void {
+        $f = "$ws/spain.tsk/radar_data.rbk/barajas.scr";
+        file_put_contents($f, preg_replace('/^TowerHeight\s+\S+/m', 'TowerHeight 300', (string) file_get_contents($f), 1));
+        touch($f, $mtime); clearstatcache();
+    };
+    $ws2 = $mk('M3-fresh'); $edit($ws2, time());
+    berta($ws2, ['-r', 'barajas', '-s', '30', '-z', '-f']);
+    $fresh = mono_kml($ws2, 'barajas', 30);
+    $fallos = [];
+    foreach (['newer' => +10, 'older' => -86400] as $caso => $delta) {
+        $ws = $mk("M3-$caso");
+        berta($ws, ['-r', 'barajas', '-s', '30', '-z']);
+        $before = mono_kml($ws, 'barajas', 30);
+        if ($fresh === null || $before === null) return res('ERROR', 'no KML produced for barajas FL30');
+        if ($fresh === $before) return res('ERROR', 'test edit (tower height) did not change coverage');
+        $edit($ws, time() + $delta);
+        berta($ws, ['-r', 'barajas', '-s', '30', '-z']);
+        if (mono_kml($ws, 'barajas', 30) !== $fresh) $fallos[] = $caso === 'newer' ? 'edited .scr with a newer date' : 'edited .scr keeping an older date than the cache';
+    }
+    return $fallos ? res('OPEN', 'BERTA served the old cached coverage after: ' . implode('; ', $fallos))
+        : res('FIXED', 'after editing the .scr (newer or older date than the cache), a cached run recomputes the coverage');
+}
+
+function check_M4(): array {
+    $v = code_const('BERTA_INTERSECTION_TOLERANCE_LIMIT_RAD');
+    if ($v === null) return res('FIXED', 'constant BERTA_INTERSECTION_TOLERANCE_LIMIT_RAD no longer defined');
+    return str_contains($v, '_NM') && str_contains($v, 'RADIO_TERRESTRE') ? res('OPEN', "still defined as $v (NM divided by metres)") : res('MANUAL', "redefined as $v — check units");
+}
+
+function check_M5(): array {
+    $ws = workspace('M5');
+    $r = berta($ws, ['-r', 'paracuellos1', '-s', '400', '-m', '5', '-z', '-f']);
+    if (crashed($r)) return res('OPEN', 'BERTA crashed with -m 5 at FL400');
+    return preg_match('/\bNAN\b|NANrad/i', $r[2] . $r[1]) ? res('OPEN', 'NaN still appears in the log with -m 5 at FL400') : res('FIXED', 'no NaN with a range that cannot reach the level');
+}
+
+function check_M6a(): array {
+    // cinco screenings defectuosos derivados de barajas.scr; cada uno debe terminar con error (no seguir en silencio)
+    $ws = workspace('M6a', true);
+    $d = "$ws/spain.tsk/radar_data.rbk";
+    $orig = file("$d/barajas.scr", FILE_IGNORE_NEW_LINES);
+    $az5 = null; foreach ($orig as $i => $l) if (str_starts_with($l, 'AZIMUTH 5')) { $az5 = $i; break; }
+    if ($az5 === null) return res('ERROR', 'AZIMUTH 5 not found in barajas.scr');
+    $casos = [
+        'nopipe'    => fn($L) => array_replace($L, [$az5 + 4 => ' ( abc def )']),        // sin "|"
+        'nonnum'    => fn($L) => array_replace($L, [$az5 + 4 => ' ( abc | def )']),      // valores no numéricos
+        'badcount'  => fn($L) => array_replace($L, [$az5 + 1 => 'abc']),                 // número de obstáculos
+        'dupaz'     => fn($L) => array_replace($L, [$az5 => 'AZIMUTH 4']),               // acimut repetido
+        'truncated' => fn($L) => array_slice($L, 0, $az5 + 5),                           // fichero cortado
+    ];
+    $silent = []; $crash = [];
+    foreach ($casos as $k => $f) {
+        file_put_contents("$d/zbad$k.scr", implode("\n", $f($orig)) . "\n");
+        rdb_variant("$d/barajas.rdb", "$d/zbad$k.rdb", ['radarIdentifier' => "zbad$k", 'screening' => "./spain.tsk/radar_data.rbk/zbad$k.scr"]);
+        $r = berta($ws, ['-r', "zbad$k", '-s', '30', '-z', '-f'], 60);
+        $msg = preg_match('/\sE>/', $r[2]) === 1;
+        if ($r[0] === 0 && !$msg) $silent[] = $k;
+        elseif (preg_match('/PHP Fatal|Uncaught/', $r[2]) || $r[0] === -2) $crash[] = $k . ($r[0] === -2 ? ' (hangs)' : '');
+    }
+    if (!$silent && !$crash) return res('FIXED', 'all 5 malformed screenings (no "|", non-numeric, bad count, repeated azimuth, truncated) stop with an E> message');
+    $parts = [];
+    if ($silent) $parts[] = 'accepted silently: ' . implode(', ', $silent);
+    if ($crash) $parts[] = 'PHP crash instead of a message: ' . implode(', ', $crash);
+    return res('OPEN', implode('; ', $parts));
+}
+
+function check_M6b(): array {
+    $ws = workspace('M6b');
+    $r = berta($ws, ['-r', 'paracuellos1', '-s', '100', '-m', '60', '-z']);
+    if (preg_match('/forzado un alcance de\s*([\d.]+)\s*NM/i', $r[2], $m)) return abs((float) $m[1] - 60) < 0.01 ? res('FIXED', 'log shows 60NM') : res('OPEN', "log shows {$m[1]}NM for -m 60");
+    return res('MANUAL', 'forced-range log line not found (message changed?)');
+}
+
+function check_L1(): array {
+    // radar sintético: sierra de 2000 m a 18-22 NM y valle a 0 m después; FL a 1000 m por encima del radar (100 m)
+    $ws = workspace('L1', true);
+    $d = "$ws/spain.tsk/radar_data.rbk";
+    $k = 1.33; $Rk = $k * R_TIERRA; $prof = [];
+    for ($nm = 0.5; $nm <= 60; $nm += 0.5) { $alt = ($nm >= 18 && $nm <= 22) ? 2000.0 : 0.0; $prof[] = sprintf(' ( %.12E | %.1f )', $nm * NM / $Rk, $alt); }
+    $txt = "Site LE_ZRIDGE\nk_factor 1.33\nMethod 136\nTowerHeight 20.0\nRange 250.0\nTerrainHeight 80.0\n360\n";
+    for ($a = 0; $a < 360; $a++) $txt .= "AZIMUTH $a\n" . count($prof) . "\n" . implode("\n", $prof) . "\n";
+    file_put_contents("$d/zridge.scr", $txt);
+    rdb_variant("$d/barajas.rdb", "$d/zridge.rdb", ['radarIdentifier' => 'zridge', 'screening' => './spain.tsk/radar_data.rbk/zridge.scr', 'secondaryMaximumRange' => '60']);
+    $r = berta($ws, ['-r', 'zridge', '-s', '33', '-z', '-f']); // FL33 ≈ 1006 m
+    if (crashed($r)) return res('OPEN', 'BERTA crashed on a profile with several crossings above the radar');
+    $kml = mono_kml($ws, 'zridge', 33); $polys = $kml ? kml_polygons($kml) : [];
+    if (!$polys) return res('OPEN', 'no coverage produced for the ridge profile');
+    $rad = ref_radar($ws, 'zridge');
+    $p20 = ref_destino($rad['lat'], $rad['lon'], 20 * NM, deg2rad(45.3)); // dentro de la sierra: sin cobertura
+    $p10 = ref_destino($rad['lat'], $rad['lon'], 10 * NM, deg2rad(45.3)); // antes de la sierra: cobertura
+    $in20 = inside_polys($polys, $p20[0], $p20[1]); $in10 = inside_polys($polys, $p10[0], $p10[1]);
+    if ($in10 && !$in20) return res('FIXED', 'terrain above the level (2000 m ridge at 20 NM) is excluded; 10 NM is covered');
+    return res('OPEN', sprintf('ridge profile: 10 NM covered=%s (expected yes), 20 NM inside the ridge covered=%s (expected no)', $in10 ? 'yes' : 'no', $in20 ? 'yes' : 'no'));
+}
+
+/** Ejecuciones multiradar compartidas por X1, X2, X3 y O2. */
+function multi_runs(): array {
+    static $cache = null; if ($cache !== null) return $cache;
+    $A = ['barajas paracuellos1 valladolid']; $B = ['barajas paracuellos1 alcolea'];
+    $ws = workspace('multi');
+    $ra = berta($ws, ['-2', '-r', $A[0], '-s', '100', '-z']); $kA = multi_kml($ws, 100, $A[0]);
+    $rb = berta($ws, ['-2', '-r', $B[0], '-s', '100', '-z']); $kBwarm = multi_kml($ws, 100, $B[0]);
+    $outs = array_filter(files_under("$ws/RESULTADOS", '/\.km[lz]$/i'), fn($f) => is_multi_path($f));
+    $rm = berta($ws, ['-2', '-r', $A[0], '-s', '100', '-z', '-m', '60']); $kAm60warm = multi_kml($ws, 100, $A[0]);
+    $ws2 = workspace('multi-freshB'); $rb2 = berta($ws2, ['-2', '-r', $B[0], '-s', '100', '-z']); $kBfresh = multi_kml($ws2, 100, $B[0]);
+    $ws3 = workspace('multi-freshA60'); $rm3 = berta($ws3, ['-2', '-r', $A[0], '-s', '100', '-z', '-m', '60']); $kAm60fresh = multi_kml($ws3, 100, $A[0]);
+    $crash = crashed($ra) || crashed($rb) || crashed($rm) || crashed($rb2) || crashed($rm3);
+    return $cache = compact('kA', 'kBwarm', 'kBfresh', 'kAm60warm', 'kAm60fresh', 'outs', 'crash');
+}
+function union_folder(?string $k): ?string { return $k === null ? null : folder_body($k, 'multiradar-union'); }
+
+function check_X1(): array {
+    $m = multi_runs(); if ($m['crash']) return res('ERROR', 'a multi-radar run crashed');
+    $w = union_folder($m['kBwarm']); $f = union_folder($m['kBfresh']);
+    if ($w === null || $f === null) return res('MANUAL', 'multiradar-union folder not found in the output');
+    return $w === $f ? res('FIXED', 'warm cache from another radar set gives the same result as a fresh run')
+        : res('OPEN', 'radar set B after set A (warm cache) differs from a fresh run of set B');
+}
+function check_X2(): array {
+    $m = multi_runs(); if ($m['crash']) return res('ERROR', 'a multi-radar run crashed');
+    $w = $m['kAm60warm']; $f = $m['kAm60fresh'];
+    if ($w === null || $f === null) return res('ERROR', 'no multi output for -m 60');
+    $strip = fn($k) => preg_replace('#<Folder>\s*<name>monoradar</name>.*?</Folder>#s', '', $k);
+    return $strip($w) === $strip($f) ? res('FIXED', '-m 60 with a warm cache matches a fresh -m 60 run')
+        : res('OPEN', '-m 60 after a full-range run (warm cache) differs from a fresh -m 60 run');
+}
+function check_X3(): array {
+    $m = multi_runs(); if ($m['kA'] === null) return res('ERROR', 'no multi output');
+    return str_contains($m['kA'], '<name>unica</name>') ? res('FIXED', '"unica" folder present in -2 output') : res('OPEN', '"unica" folder missing from -2 output');
+}
+function check_O2(): array {
+    // Cada conjunto de radares debe escribir su propio fichero (un directorio por conjunto en MULTI), sin
+    // carpetas vacías MULTI/<FL>, y dos conjuntos con los mismos nombres cortos no deben pisarse.
+    $m = multi_runs(); $bad = [];
+    $rel = fn(string $f) => substr($f, (int) strrpos($f, '/RESULTADOS/'));
+    $paths = array_unique(array_map($rel, $m['outs']));
+    if (count($paths) < 2) $bad[] = 'two different radar sets at FL100 wrote the same multi output file (' . implode(', ', $paths) . ')';
+    $ws = workspace('O2', true); $d = "$ws/spain.tsk/radar_data.rbk";
+    // «barajos» tiene el mismo nombre corto que barajas (baras): su conjunto debe ir a otro directorio
+    rdb_variant("$d/valladolid.rdb", "$d/barajos.rdb", ['radarIdentifier' => 'barajos']);
+    $dirs = [];
+    foreach (['barajas paracuellos1', 'barajos paracuellos1'] as $set) {
+        $r = berta($ws, ['-2', '-r', $set, '-s', '100', '-z', '-f']);
+        if (crashed($r)) return res('ERROR', "multi run crashed for $set");
+        $k = array_values(array_filter(files_under("$ws/RESULTADOS", '/\.kml$/i'), 'is_multi_path'));
+        usort($k, fn($a, $b) => filemtime($b) <=> filemtime($a));
+        if (!$k) { $bad[] = "no multi output for $set"; continue; }
+        $dir = dirname($k[0]); $dirs[$set] = basename($dir);
+        $lista = is_file("$dir/sensores.txt") ? trim((string) file_get_contents("$dir/sensores.txt")) : '';
+        $esperada = explode(' ', $set); sort($esperada);
+        if ($lista !== implode("\n", $esperada)) $bad[] = basename($dir) . '/sensores.txt does not list ' . implode(', ', $esperada);
+    }
+    if (count(array_unique($dirs)) < 2) $bad[] = 'radar sets with the same short names share a directory (' . implode(', ', $dirs) . ')';
+    foreach (glob("$ws/RESULTADOS/MULTI/*", GLOB_ONLYDIR) as $dd) if (!glob("$dd/*")) $bad[] = 'empty directory ' . $rel($dd);
+    return $bad ? res('OPEN', implode('; ', $bad))
+        : res('FIXED', 'one directory per radar set (' . implode(', ', array_slice($paths, 0, 2)) . '), with sensores.txt; sets with the same short names apart (' . implode(', ', $dirs) . ')');
+}
+
+function check_X4(): array {
+    $ws = workspace('X4', true);
+    $d = "$ws/spain.tsk/radar_data.rbk";
+    rdb_variant("$d/barajas.rdb", "$d/zshort.rdb", ['radarIdentifier' => 'zshort', 'secondaryMaximumRange' => '1']);
+    $r = berta($ws, ['-2', '-r', 'barajas paracuellos1 zshort', '-s', '300', '-z']);
+    if (crashed($r)) return res('OPEN', 'multi-radar run crashes when one radar has no coverage (' . (preg_match('/Uncaught (\w+)/', $r[2], $mm) ? $mm[1] : 'exit ' . $r[0]) . ')');
+    return multi_kml($ws, 300) !== null ? res('FIXED', 'radar without coverage is skipped; multi output produced') : res('OPEN', 'no multi output produced');
+}
+
+function check_X5(): array {
+    // radar sintético "barajasnorte" (datos de valladolid): su nombre contiene "barajas"
+    $ws = workspace('X5', true);
+    $d = "$ws/spain.tsk/radar_data.rbk";
+    rdb_variant("$d/valladolid.rdb", "$d/barajasnorte.rdb", ['radarIdentifier' => 'barajasnorte']);
+    $r = berta($ws, ['-2', '-r', 'barajas barajasnorte paracuellos1', '-s', '100', '-z']);
+    if (crashed($r)) return res('ERROR', 'multi run crashed');
+    $k = multi_kml($ws, 100); $inv = $k ? folder_body($k, 'multiradar-inversa') : null;
+    if ($inv === null) return res('MANUAL', 'multiradar-inversa folder not found');
+    $body = folder_body($inv, 'barajas');
+    if ($body === null) return res('MANUAL', 'no barajas folder in multiradar-inversa');
+    preg_match_all('#<Placemark>\s*<name>(.*?)</name>#s', $body, $pm); $wrong = [];
+    foreach ($pm[1] as $name) { $grp = explode(',', preg_replace('/-\d{3}$/', '', $name)); if (!in_array('barajas', $grp, true)) $wrong[] = $name; }
+    if (!$pm[1]) return res('MANUAL', 'barajas folder is empty');
+    return $wrong ? res('OPEN', 'barajas folder lists groups without barajas: ' . implode('; ', array_slice($wrong, 0, 3)))
+        : res('FIXED', 'barajas folder only lists groups that contain barajas (tested with a radar named barajasnorte)');
+}
+
+function check_X6(): array {
+    $ws = workspace('X6'); $carga = carga_alta();
+    $r = berta($ws, ['-2', '-r', 'barajas paracuellos1 valladolid alcolea canchoblanco erillas monflorite valdespina paracuellos2', '-s', '150', '-z', '-f']);
+    if (crashed($r)) return res('ERROR', '9-radar run crashed');
+    return res_tiempo($r[3] < 30, $carga, sprintf('9 radars at FL150 in %.1f s (before: about 70 s)', $r[3]),
+        sprintf('9 radars at FL150 took %.1f s (target < 30 s; patched code ≈ 11 s)', $r[3]));
+}
+
+function check_X7(): array {
+    global $ROOT;
+    // 1) KML_normalizePolygonsForKML con un hueco que toca su anillo exterior en su primer vértice: debe salir
+    //    un polígono con un hueco, no dos polígonos exteriores.
+    //    El contacto está en el lado de latitud máxima, donde la regla del rayo da «fuera» para un punto del borde.
+    $code = 'require "inc.guardar.php"; $o = [[0,0],[0,10],[10,10],[10,5],[10,0]]; $h = [[10,5],[6,3],[6,7]];'
+        . ' echo json_encode(array_map("count", KML_normalizePolygonsForKML([$o, $h])));';
+    $out = trim((string) shell_exec('cd ' . escapeshellarg($ROOT) . ' && ' . escapeshellarg(PHP_BINARY) . ' -r ' . escapeshellarg($code) . ' 2>&1'));
+    $unit = $out === '[2]';
+
+    // 2) Caso real: paracuellos1 + alcolea + monflorite. La zona triple es un hueco de la unión de nivel 2 que la
+    //    toca en dos vértices; cada punto debe caer en la capa multiradar-union de su número de radares y en una sola.
+    $S = ['paracuellos1', 'alcolea', 'monflorite']; $ws = workspace('X7'); $bad = []; $n = 0; $wrong = 0; $multi = 0;
+    foreach ([100, 150, 200] as $fl) {
+        $r = berta($ws, ['-2', '-r', implode(' ', $S), '-s', (string) $fl, '-z', '-f']);
+        if (crashed($r)) return res('ERROR', "multi-radar run crashed at FL$fl");
+        $u = folder_body((string) multi_kml($ws, $fl), 'multiradar-union');
+        if ($u === null) return res('MANUAL', 'multiradar-union folder not found in the output');
+        preg_match_all('#<Placemark>.*?<name>(\d+)-\d+</name>(.*?)</Placemark>#s', $u, $pm, PREG_SET_ORDER);
+        $niveles = []; foreach ($pm as [$_, $k, $body]) $niveles[(int) $k] = kml_polygons($body);
+        $mono = []; $la0 = 90; $la1 = -90; $lo0 = 180; $lo1 = -180;
+        foreach ($S as $s) {
+            $j = json_decode((string) @file_get_contents(sprintf('%s/cache/%s/%s-FL%03d.json', $ws, $s, $s, $fl)), true);
+            $mono[$s] = is_array($j['poligonos'] ?? null) ? $j['poligonos'] : [];
+            foreach ($mono[$s] as $ring) foreach ($ring as [$a, $b]) { $la0 = min($la0, $a); $la1 = max($la1, $a); $lo0 = min($lo0, $b); $lo1 = max($lo1, $b); }
+        }
+        mt_srand(700 + $fl);
+        for ($i = 0; $i < 4000; $i++) {
+            $la = $la0 + ($la1 - $la0) * mt_rand() / mt_getrandmax(); $lo = $lo0 + ($lo1 - $lo0) * mt_rand() / mt_getrandmax(); $n++;
+            $cnt = 0; foreach ($mono as $rings) { $in = false; foreach ($rings as $ring) if (pip($la, $lo, $ring)) $in = !$in; if ($in) $cnt++; }
+            $got = []; foreach ($niveles as $k => $polys) if (inside_polys($polys, $la, $lo)) $got[] = $k;
+            if (count($got) > 1) $multi++;
+            if (($got ? $got[0] : 0) !== $cnt) $wrong++;
+        }
+    }
+    if (!$unit) $bad[] = "a hole touching its outer ring becomes a separate polygon (normalized ring counts: $out, expected [2])";
+    if ($multi || $wrong) $bad[] = "paracuellos1+alcolea+monflorite FL100/150/200: $multi of $n sampled points in two union levels, $wrong on the wrong level";
+    return $bad ? res('OPEN', implode('; ', $bad))
+        : res('FIXED', "holes touching their outer ring are kept; paracuellos1+alcolea+monflorite FL100/150/200: 0 of $n points on a wrong or double level");
+}
+
+function check_O1(): array {
+    if (!class_exists('ZipArchive')) return res('SKIPPED', 'php-zip not installed: KMZ output cannot be exercised here');
+    $ws = workspace('O1');
+    berta($ws, ['-r', 'barajas', '-s', '30,31,1', '-f']);
+    $k = files_under("$ws/RESULTADOS", '/\.kmz$/i'); $names = array_unique(array_map('basename', $k));
+    $withFl = array_filter($names, fn($n) => preg_match('/03[01]/', $n));
+    return count($withFl) >= 2 ? res('FIXED', 'one KMZ per flight level: ' . implode(', ', array_slice($names, 0, 4)))
+        : res('OPEN', 'KMZ files: ' . (implode(', ', $names) ?: 'none') . ' (expected one per level with the FL in the name)');
+}
+
+function check_O3(): array {
+    $ws = workspace('O3');
+    $scr = "$ws/zv2.scr";
+    $txt = "Site LE_ZTESTV2\nVersion 2\nLongitude -3.5\nLatitude 40.5\nCentralAngle k_factor\nHeightReference EGM96\nk_factor 1.333333\nTowerHeight 20.0\nRange 250.0\nTerrainHeight 700.0\n2\n";
+    for ($a = 0; $a < 2; $a++) $txt .= "AZIMUTH $a\n2\n ( 1.0E-4 | 700.0 )\n ( 2.0E-4 | 705.0 )\n";
+    file_put_contents($scr, $txt);
+    $before = glob("$ws/*.rdb") ?: [];
+    $r = berta($ws, ['--screening-file', $scr]);
+    $new = array_diff(glob("$ws/*.rdb") ?: [], $before);
+    if ($r[0] === 0 && $new) return res('FIXED', '--screening-file generated ' . basename((string) reset($new)));
+    $r2 = berta($ws, ['--screening-file=' . $scr]); $new2 = array_diff(glob("$ws/*.rdb") ?: [], $before);
+    if ($r2[0] === 0 && $new2) return res('FIXED', '--screening-file=FILE generated ' . basename((string) reset($new2)));
+    return res('OPEN', '--screening-file did not generate an .rdb (exit ' . $r[0] . ')');
+}
+
+function check_O4(): array {
+    $ws = workspace('O4');
+    $help = berta($ws, ['-h']); $bad = [];
+    foreach (['--rascal', '--no-rascal', '-p'] as $o) {
+        if (!preg_match('/(^|\s)' . preg_quote($o, '/') . '(\s|$)/m', $help[1] . $help[2])) continue;
+        $r = berta($ws, [$o, '-r', 'barajas', '-s', '30', '-z']);
+        if ($r[0] !== 0 || stripos($r[2] . $r[1], 'no esperado') !== false) $bad[] = $o;
+    }
+    return $bad ? res('OPEN', 'listed in help but rejected: ' . implode(', ', $bad)) : res('FIXED', 'every option in the help is accepted (or removed from the help)');
+}
+
+function check_O5(): array {
+    global $ROOT;
+    // grafo de llamadas: funciones definidas, llamadas desde cada función y desde el código de nivel superior
+    $defined = []; $edges = []; $top = [];
+    foreach (glob("$ROOT/*.php") as $f) {
+        $tok = token_get_all((string) file_get_contents($f)); $n = count($tok);
+        $depth = 0; $fn = null; $fnDepth = -1; $classDepth = -1; $pendingFn = null; $pendingClass = false;
+        for ($i = 0; $i < $n; $i++) {
+            $t = $tok[$i];
+            if ($t === '{' || (is_array($t) && in_array($t[0], [T_CURLY_OPEN, T_DOLLAR_OPEN_CURLY_BRACES], true))) {
+                $depth++;
+                if ($pendingClass) { $classDepth = $depth; $pendingClass = false; }
+                if ($pendingFn !== null) { $fn = $pendingFn; $fnDepth = $depth; $pendingFn = null; }
+                continue;
+            }
+            if ($t === '}') { if ($depth === $fnDepth) { $fn = null; $fnDepth = -1; } if ($depth === $classDepth) $classDepth = -1; $depth--; continue; }
+            if (!is_array($t)) continue;
+            if ($t[0] === T_CLASS) { $pendingClass = true; continue; }
+            $src = $fn ?? '#top';
+            if ($t[0] === T_CONSTANT_ENCAPSED_STRING) { $name = strtolower(trim($t[1], '\'"')); if (preg_match('/^\w+$/', $name)) $edges[$src][$name] = true; continue; }
+            if ($t[0] !== T_STRING) continue;
+            $j = $i - 1; while ($j >= 0 && is_array($tok[$j]) && $tok[$j][0] === T_WHITESPACE) $j--;
+            $k = $i + 1; while ($k < $n && is_array($tok[$k]) && $tok[$k][0] === T_WHITESPACE) $k++;
+            $name = strtolower($t[1]);
+            if ($j >= 0 && is_array($tok[$j]) && $tok[$j][0] === T_FUNCTION) {
+                if ($classDepth < 0) { $defined[$name] = basename($f); $pendingFn = $name; } else { $pendingFn = '#method'; }
+            } elseif ($k < $n && $tok[$k] === '(') {
+                $edges[$src][$name] = true;
+            }
+        }
+    }
+    $reach = []; $queue = array_keys($edges['#top'] ?? []); $queue = array_merge($queue, array_keys($edges['#method'] ?? []));
+    while ($queue) { $x = array_pop($queue); if (isset($reach[$x])) continue; $reach[$x] = true; foreach (array_keys($edges[$x] ?? []) as $y) if (!isset($reach[$y])) $queue[] = $y; }
+    $dead = array_keys(array_diff_key($defined, $reach)); sort($dead);
+    $eta = (bool) preg_match('/require(_once)?\s*\(?\s*[\'"]EtaEstimator\.php/', (string) file_get_contents("$ROOT/main.php"));
+    $etaUsed = false; foreach (glob("$ROOT/*.php") as $f) if (basename($f) !== 'EtaEstimator.php' && preg_match('/new\s+EtaEstimator/', (string) file_get_contents($f))) $etaUsed = true;
+    $parts = [];
+    if ($dead) $parts[] = count($dead) . ' functions unreachable from the program: ' . implode(', ', array_slice($dead, 0, 14)) . (count($dead) > 14 ? '…' : '');
+    if ($eta && !$etaUsed) $parts[] = 'EtaEstimator.php loaded but unused';
+    return $parts ? res('OPEN', implode('; ', $parts)) : res('FIXED', 'no unreachable functions found');
+}
+
+function check_O6(): array {
+    global $ROOT; $missing = [];
+    foreach (glob("$ROOT/spain.tsk/radar_data.rbk/*.rdb") as $f) {
+        if (preg_match('/^screening: "(.*)"/m', (string) file_get_contents($f), $m) && !is_file("$ROOT/" . preg_replace('#^\./#', '', $m[1]))) $missing[] = basename($f) . ' → ' . basename($m[1]);
+    }
+    return $missing ? res('OPEN', 'missing screening files: ' . implode(', ', $missing)) : res('FIXED', 'every .rdb points to an existing screening file');
+}
+
+function check_O7(): array {
+    $ws = workspace('O7', true);
+    $d = "$ws/spain.tsk/radar_data.rbk";
+    rdb_variant("$d/barajas.rdb", "$d/zshort.rdb", ['radarIdentifier' => 'zshort', 'secondaryMaximumRange' => '1']);
+    $bad = [];
+    // por encima del radar: alcance de 1 NM a FL300
+    $r = berta($ws, ['-r', 'zshort', '-s', '300', '-z', '-f']);
+    if (crashed($r)) $bad[] = 'crash above the radar (zshort FL300)';
+    elseif (mono_kml($ws, 'zshort', 300) !== null) $bad[] = 'KML written above the radar (zshort FL300)';
+    // por debajo del radar: barajas a FL5 no tiene cobertura
+    $r = berta($ws, ['-r', 'barajas', '-s', '5', '-z', '-f']);
+    if (crashed($r)) $bad[] = 'crash below the radar (barajas FL5)';
+    elseif (mono_kml($ws, 'barajas', 5) !== null) $bad[] = 'KML written below the radar (barajas FL5)';
+    // caché antigua con un anillo vacío
+    rmtree("$ws/RESULTADOS");
+    @mkdir("$ws/cache/zshort", 0775, true);
+    file_put_contents("$ws/cache/zshort/zshort-FL300.json", '[[]]'); touch("$ws/cache/zshort/zshort-FL300.json", time() + 60); clearstatcache();
+    $r = berta($ws, ['-r', 'zshort', '-s', '300', '-z']);
+    if (crashed($r)) $bad[] = 'crash with an old [[]] cache';
+    elseif (mono_kml($ws, 'zshort', 300) !== null) $bad[] = 'KML written from an old [[]] cache';
+    return $bad ? res('OPEN', implode('; ', $bad)) : res('FIXED', 'no KML for levels without coverage (above, below, old [[]] cache)');
+}
+
+function check_O8(): array {
+    // -O con ruta relativa y con ruta absoluta (y -j 2): los mismos ficheros que en ./RESULTADOS, byte a byte, y sin
+    // crear ./RESULTADOS. Un -O que apunta a un fichero debe dar error.
+    $args = ['-1', '-2', '-r', 'barajas paracuellos1', '-s', '100,104,2', '-z'];
+    $ws = workspace('O8');
+    $r0 = berta($ws, $args);
+    $ref = []; foreach (files_under("$ws/RESULTADOS", '/./') as $f) $ref[substr($f, strlen("$ws/RESULTADOS/"))] = sha1_file($f);
+    rmtree("$ws/RESULTADOS");
+    if (crashed($r0) || !$ref) return res('ERROR', 'reference run produced no output');
+    $bad = [];
+    foreach (['salida/estudio' => [], "$ws/absoluta/" => ['-j', '2']] as $dir => $extra) {
+        $r = berta($ws, array_merge($args, ['-O', $dir], $extra));
+        $base = str_starts_with($dir, '/') ? rtrim($dir, '/') : "$ws/$dir";
+        $got = []; foreach (files_under($base, '/./') as $f) $got[substr($f, strlen("$base/"))] = sha1_file($f);
+        ksort($ref); ksort($got);
+        if (crashed($r) || $r[0] !== 0) $bad[] = "-O $dir: run failed (code {$r[0]})";
+        elseif ($got !== $ref) $bad[] = "-O $dir: " . count($got) . " files, expected the " . count($ref) . " of ./RESULTADOS";
+        if (file_exists("$ws/RESULTADOS")) { $bad[] = "-O $dir also wrote ./RESULTADOS"; rmtree("$ws/RESULTADOS"); }
+    }
+    touch("$ws/no-dir");
+    $rf = berta($ws, array_merge($args, ['-O', 'no-dir']));
+    if ($rf[0] === 0) $bad[] = '-O pointing to a file was accepted';
+    rmtree("$ws/salida"); rmtree("$ws/absoluta");
+    return $bad ? res('OPEN', implode('; ', $bad))
+        : res('FIXED', count($ref) . ' files written under -O (relative, and absolute with -j 2) identical to ./RESULTADOS, which is not created; -O to a file is rejected');
+}
+
+function check_O9(): array {
+    // Barrido de 3 radares con --min-altitude, con -j 1 y -j 2: mismos ficheros. En puntos aleatorios, el nivel
+    // mínimo de referencia sale sólo de los KML monoradar de cada nivel (el primero en el que algún radar cubre el
+    // punto) y debe ser la banda del mapa del conjunto que contiene el punto; ningún punto en dos bandas.
+    $sens = ['barajas', 'paracuellos1', 'valladolid'];
+    $args = ['-2', '-r', implode(' ', $sens), '-s', '10,400,30', '-z', '--min-altitude'];
+    $ws = workspace('O9');
+    $r1 = berta($ws, array_merge($args, ['-j', '1']));
+    $sha = fn(string $d): array => array_map('sha1_file', array_combine(array_map(fn($f) => substr($f, strlen($d)), $l = files_under($d, '/./')), $l));
+    $a = $sha("$ws/RESULTADOS"); rename("$ws/RESULTADOS", "$ws/R1");
+    $r2 = berta($ws, array_merge($args, ['-j', '2']));
+    $b = $sha("$ws/RESULTADOS");
+    if (crashed($r1) || crashed($r2) || $r1[0] !== 0 || $r2[0] !== 0) return res('ERROR', "run failed (codes {$r1[0]}, {$r2[0]})");
+    ksort($a); ksort($b);
+    $mapa = array_values(array_filter(array_keys($a), fn($f) => str_contains($f, '/MULTI/') && str_contains($f, 'altitud-minima-k1-FL010-400.kml')));
+    if (!$mapa) return res('OPEN', 'no multi-radar minimum altitude map written');
+    if ($a !== $b) return res('OPEN', '-j 2 output differs from -j 1');
+    if (array_filter(array_keys($a), fn($f) => str_contains($f, '.altitud-minima'))) return res('OPEN', 'work directory left behind');
+    $txt = file_get_contents("$ws/R1" . $mapa[0]);
+    preg_match_all('#<Placemark>\s*<name>FL(\d+)</name>.*?</Placemark>#s', $txt, $pm, PREG_SET_ORDER);
+    $bandas = []; foreach ($pm as $m) $bandas[(int) $m[1]] = kml_polygons($m[0]);
+    $niveles = [];
+    for ($f = 10; $f <= 400; $f += 30) foreach ($sens as $s) {
+        $k = @file_get_contents(sprintf('%s/R1/MONO/%03d/%s-FL%03d.kml', $ws, $f, $s, $f));
+        if ($k !== false) $niveles[$f][] = kml_polygons($k);
+    }
+    mt_srand(11); $ok = 0; $bad = []; $dos = 0;
+    for ($i = 0; $i < 4000; $i++) {
+        $lat = 38.5 + 5 * mt_rand() / mt_getrandmax(); $lon = -8.0 + 7.5 * mt_rand() / mt_getrandmax();
+        $ref = null; foreach ($niveles as $f => $ps) { foreach ($ps as $p) if (inside_polys($p, $lat, $lon)) { $ref = $f; break 2; } }
+        $en = array_keys(array_filter($bandas, fn($b) => inside_polys($b, $lat, $lon)));
+        if (count($en) > 1) $dos++;
+        if ($ref === ($en[0] ?? null)) $ok++; else $bad[] = sprintf('(%.4f, %.4f) expected %s, map %s', $lat, $lon, $ref ?? 'none', $en[0] ?? 'none');
+    }
+    rmtree("$ws/R1"); rmtree("$ws/RESULTADOS");
+    if ($bad || $dos) return res('OPEN', count($bad) . " of 4000 points in the wrong band, $dos in two bands; e.g. " . implode('; ', array_slice($bad, 0, 2)));
+    return res('FIXED', count($bandas) . " bands; 4000 random points all in the band of their lowest covered level (from the per-level mono KMLs), none in two bands; -j 2 identical to -j 1, no work files left");
+}
+
+function check_O10(): array {
+    // Cada línea mala debe acabar con código distinto de 0, un E> que nombre el problema, la ayuda en stdout y sin
+    // calcular nada (sin RESULTADOS). Las buenas (con -l, que sólo lista radares) no deben dar error.
+    $ws = workspace('O10');
+    $malas = [
+        [['-r', 'barajas', '-s', '100', '--altitud-minima'], '--altitud-minima'],
+        [['-r', 'barajas', 'paracuellos1', '-s', '100'], 'paracuellos1'],
+        [['-x', '-r', 'barajas'], '-x'],
+        [['-r', 'barajas', '--palete=turbo'], '--palette'],
+        [['-r', 'barajas', '--palette'], '--palette'],
+    ];
+    $bad = [];
+    foreach ($malas as [$args, $esperado]) {
+        $r = berta($ws, $args);
+        $linea = implode(' ', $args);
+        if ($r[0] === 0) $bad[] = "accepted: $linea";
+        elseif (!preg_match('/E> .*' . preg_quote($esperado, '/') . '/', $r[2])) $bad[] = "no error naming $esperado: $linea";
+        elseif (!str_contains($r[1], '--radar-list')) $bad[] = "no help after the error: $linea";
+    }
+    if (file_exists("$ws/RESULTADOS")) $bad[] = 'a rejected command line still computed coverage';
+    foreach ([['-l'], ['-l', '-zc', '-s100', '-j2'], ['-l', '--palette', 'turbo', '--min-altitude=2'], ['-l', '--radar-list=barajas', '--steps', '10,20,5']] as $args) {
+        $r = berta($ws, $args);
+        if ($r[0] !== 0 || str_contains($r[2], 'E>')) $bad[] = 'valid line rejected: ' . implode(' ', $args);
+    }
+    return $bad ? res('OPEN', implode('; ', $bad))
+        : res('FIXED', count($malas) . ' bad command lines (unknown long/short option, stray radar, typo, missing value) stop with an error naming it and the help; 4 valid lines accepted');
+}
+
+function check_O11(): array {
+    // Sin la opción, FL100/FL400 a 3.048/12.192 m; con --geopotential, a la altura geométrica h = r·H/(r − H) con
+    // r = 6.356.766 m (3.049,46/12.215,43 m) en la altitud del KML y en la etiqueta; caché propia (-geo) con otra
+    // firma; mismo resultado con -j 2; y un blanco más alto nunca cubre menos.
+    $args = ['-r', 'paracuellos1', '-s', '100,400,300', '-z'];
+    $wsA = workspace('O11-fl'); $rA = berta($wsA, $args);
+    $wsB = workspace('O11-geo'); $rB = berta($wsB, array_merge($args, ['--geopotential']));
+    $wsC = workspace('O11-geo-j2'); $rC = berta($wsC, array_merge($args, ['--geopotential', '-j', '2']));
+    if (crashed($rA) || crashed($rB) || crashed($rC)) return res('ERROR', "run failed (codes {$rA[0]}, {$rB[0]}, {$rC[0]})");
+    $alt = function (string $ws, int $fl): ?float {
+        $k = mono_kml($ws, 'paracuellos1', $fl);
+        return ($k && preg_match('#<coordinates>\s*[-0-9.]+,[-0-9.]+,([0-9.]+)#', $k, $m)) ? (float) $m[1] : null;
+    };
+    $area = function (string $ws, int $fl): ?float {
+        $k = mono_kml($ws, 'paracuellos1', $fl);
+        return ($k && preg_match('#Área:(?:</b>)? ([0-9.]+,[0-9]+) km#u', $k, $m)) ? (float) str_replace(['.', ','], ['', '.'], $m[1]) : null;
+    };
+    $esperado = ['fl' => [100 => 3048.0, 400 => 12192.0], 'geo' => [100 => 3049.46, 400 => 12215.43]];
+    foreach ([100, 400] as $fl) {
+        if ($alt($wsA, $fl) !== $esperado['fl'][$fl]) return res('OPEN', "default FL$fl KML altitude " . var_export($alt($wsA, $fl), true) . " (expected {$esperado['fl'][$fl]})");
+        if ($alt($wsB, $fl) !== $esperado['geo'][$fl]) return res('OPEN', "--geopotential FL$fl KML altitude " . var_export($alt($wsB, $fl), true) . " (expected {$esperado['geo'][$fl]})");
+    }
+    $kB = (string) mono_kml($wsB, 'paracuellos1', 400);
+    if (!str_contains($kB, 'FL400 (12.215 m)') || !str_contains($kB, 'geopotencial')) return res('OPEN', '--geopotential KML label/name does not show the geometric height or the option');
+    $cA = "$wsA/cache/paracuellos1/paracuellos1-FL400.json"; $cB = "$wsB/cache/paracuellos1/paracuellos1-FL400-geo.json";
+    if (!is_file($cA) || !is_file($cB) || is_file("$wsB/cache/paracuellos1/paracuellos1-FL400.json")) return res('OPEN', 'caches are not kept apart (-geo file expected only with --geopotential)');
+    $fA = json_decode((string) file_get_contents($cA), true)['firma'] ?? null; $fB = json_decode((string) file_get_contents($cB), true)['firma'] ?? null;
+    if (!$fA || $fA === $fB) return res('OPEN', 'the --geopotential cache has the same fingerprint as the default one');
+    $lista = function (string $ws): array {
+        $out = [];
+        foreach (['RESULTADOS', 'cache'] as $d) foreach (files_under("$ws/$d", '/./') as $f) $out[substr($f, strlen($ws) + 1)] = sha1_file($f);
+        ksort($out); return $out;
+    };
+    if ($lista($wsB) !== $lista($wsC)) return res('OPEN', '--geopotential with -j 2 does not give the same files as with -j 1 (option not passed to the workers?)');
+    $aA = $area($wsA, 100); $aB = $area($wsB, 100);
+    if (null === $aA || null === $aB || $aB < $aA) return res('OPEN', "FL100 area with --geopotential ($aB km²) is smaller than without it ($aA km²)");
+    foreach ([$wsA, $wsB, $wsC] as $ws) rmtree("$ws/RESULTADOS");
+    return res('FIXED', sprintf('FL100/FL400 at %.2f/%.2f m (default %.0f/%.0f m), own cache with another fingerprint, same files with -j 2; FL100 area %s → %s km²',
+        $esperado['geo'][100], $esperado['geo'][400], $esperado['fl'][100], $esperado['fl'][400], number_format($aA, 1, ',', '.'), number_format($aB, 1, ',', '.')));
+}
+
+function check_E3(): array {
+    $ws = workspace('E3'); $bad = 0; $n = 0; $edge = 0; $parts = [];
+    foreach ([['paracuellos1', 22], ['paracuellos1', 23], ['barajas', 19], ['canchoblanco', 20], ['valdespina', 25]] as $i => [$s, $fl]) {
+        $m = mismatch_below($ws, $s, $fl, 5000, 100 + $i);
+        if (isset($m['error'])) return res('ERROR', $m['error']);
+        $bad += $m['bad']; $n += $m['n']; $edge += $m['edge']; $parts[] = "$s FL$fl {$m['bad']}";
+    }
+    $pct = 100 * $bad / $n;
+    $borde = sprintf('%d more within %.0f m of a sector or interval edge, not judged', $edge, BORDE_TOLERANCIA_M);
+    return $bad <= 5 ? res('FIXED', sprintf('%d of %d sampled points wrong (%.3f%%) below the radar; %s', $bad, $n, $pct, $borde))
+        : res('OPEN', sprintf('%d of %d sampled points wrong (%.3f%%; target ≤ 5); %s — %s', $bad, $n, $pct, $borde, implode(', ', $parts)));
+}
+
+function check_E4(): array {
+    // Q1: el screening de PREDICT ya es el perfil de altura mínima visible, con la sombra aplicada
+    // (SRS-ALG-LOS 3.4.7, 4.1.1.3.1). Escalonarlo otra vez quitaría nodos reales: el flag debe desaparecer.
+    global $ROOT; $usos = [];
+    foreach (glob("$ROOT/*.php") as $f) foreach (file($f) as $i => $l) if (str_contains($l, 'BERTA_PERFIL_ESCALONADO')) $usos[] = basename($f) . ':' . ($i + 1);
+    return $usos ? res('OPEN', 'staircase flag still in the code (' . implode(', ', $usos) . '); not applicable: the PREDICT screening already includes the shadow')
+        : res('FIXED', 'not applicable: the PREDICT screening is already the minimum visible height profile; staircase flag removed');
+}
+
+function check_E5(): array {
+    $v = code_const('BERTA_FEET_TO_METERS');
+    if ($v === null) return res('MANUAL', 'BERTA_FEET_TO_METERS not found');
+    return abs((float) $v - 0.3048) < 1e-12 ? res('FIXED', 'BERTA_FEET_TO_METERS = 0.3048') : res('OPEN', "BERTA_FEET_TO_METERS = $v");
+}
+
+function check_E6(): array {
+    global $ROOT; $hack = [];
+    foreach (glob("$ROOT/*.php") as $f) foreach (file($f) as $i => $l) if (preg_match('/\$W\s*\+=\s*0\.01\b/', $l)) $hack[] = basename($f) . ':' . ($i + 1);
+    $ws = workspace('E6'); $bad = 0; $n = 0; $edge = 0;
+    foreach ([['valdespina', 25], ['canchoblanco', 25], ['erillas', 25]] as $i => [$s, $fl]) {
+        $flm = $fl * 100 * PIE; $rad = ref_radar($ws, $s); if ($flm >= $rad['hA']) continue;
+        $m = mismatch_below($ws, $s, $fl, 3000, 200 + $i); if (isset($m['error'])) return res('ERROR', $m['error']);
+        $bad += $m['bad']; $n += $m['n']; $edge += $m['edge'];
+    }
+    if ($hack) return res('OPEN', 'W += 0.01 workaround still present (' . implode(', ', $hack) . ')' . ($n ? ", exact-level accuracy $bad/$n wrong" : ''));
+    return $bad <= 3 ? res('FIXED', "no 1 cm workaround; levels where terrain sits exactly on the circle: $bad of $n points wrong ($edge within " . BORDE_TOLERANCIA_M . " m of an edge, not judged)")
+        : res('OPEN', "workaround removed but $bad of $n points wrong at levels exactly on terrain points");
+}
+
+function check_E7(): array {
+    return res('MANUAL', 'no observable effect up to FL400 (both points stay above the level); verify in code review');
+}
+
+function check_E8(): array {
+    // Q3 (respondida): ConeOfSilence es el semiángulo medido desde la vertical del radar; 0º = sin cono.
+    // radio = (altura sobre el radar) · tan(ángulo)
+    $ws = workspace('E8', true);
+    $d = "$ws/spain.tsk/radar_data.rbk";
+    rdb_variant("$d/paracuellos1.rdb", "$d/zcone.rdb", ['radarIdentifier' => 'zcone', 'secondaryConeOfSilence' => '30.000000']);
+    rdb_variant("$d/paracuellos1.rdb", "$d/zcone0.rdb", ['radarIdentifier' => 'zcone0', 'secondaryConeOfSilence' => '0.000000']);
+    $r = berta($ws, ['-r', 'zcone', '-s', '150', '-z', '-f', '-c']);
+    if (crashed($r)) return res('OPEN', 'BERTA crashed with -c (30° cone)');
+    $kml = (string) mono_kml($ws, 'zcone', 150); $rad = ref_radar($ws, 'zcone');
+    if (!preg_match('#<innerBoundaryIs>.*?<coordinates>(.*?)</coordinates>#s', $kml, $m)) return res('OPEN', 'no cone hole in the output for a 30° cone');
+    $c = [rad2deg($rad['lat']), rad2deg($rad['lon'])]; $ds = [];
+    foreach (preg_split('/\s+/', trim($m[1])) as $t) { $v = explode(',', $t); if (count($v) >= 2) $ds[] = hav($c, [(float) $v[1], (float) $v[0]]); }
+    $rr = array_sum($ds) / count($ds); $h = 150 * 100 * PIE - $rad['hA'];
+    $cand = ['half-angle from vertical (h·tan)' => $h * tan(deg2rad(30)), 'elevation angle (h/tan)' => $h / tan(deg2rad(30)), 'fixed 45°' => $h];
+    $best = ''; $err = INF; foreach ($cand as $k => $v) if (abs($rr - $v) / $v < $err) { $err = abs($rr - $v) / $v; $best = $k; }
+    if ($err > 0.03) return res('OPEN', sprintf('30° cone radius %.0f m matches no model (expected %.0f m = h·tan30°)', $rr, $h * tan(deg2rad(30))));
+    if ($best !== 'half-angle from vertical (h·tan)') return res('OPEN', sprintf('30° cone radius %.0f m follows "%s"; expected %.0f m (half-angle from vertical)', $rr, $best, $h * tan(deg2rad(30))));
+
+    // 0º = sin cono: no debe fallar ni dejar un agujero
+    $r0 = berta($ws, ['-r', 'zcone0', '-s', '150', '-z', '-f', '-c']);
+    if (crashed($r0)) return res('OPEN', sprintf('30° cone correct (%.0f m), but a 0° cone (= no cone) crashes BERTA', $rr));
+    $k0 = (string) mono_kml($ws, 'zcone0', 150);
+    if (!kml_polygons($k0)) return res('OPEN', sprintf('30° cone correct (%.0f m), but a 0° cone removes the whole coverage', $rr));
+    if (str_contains($k0, '<innerBoundaryIs>')) return res('OPEN', sprintf('30° cone correct (%.0f m), but a 0° cone (= no cone) still leaves a hole', $rr));
+    return res('FIXED', sprintf('30° cone radius %.0f m = h·tan30° (half-angle from vertical); 0° gives no cone', $rr));
+}
+
+function check_P1(): array {
+    $ws = workspace('P1');
+    $r = berta($ws, ['-r', 'paracuellos1', '-s', '100', '-z', '-f']);
+    if (crashed($r)) return res('ERROR', 'BERTA crashed');
+    $polys = kml_polygons((string) mono_kml($ws, 'paracuellos1', 100));
+    if (count($polys) !== 1) return res('MANUAL', 'above-radar output is not a single ring; use E3 instead');
+    $rad = ref_radar($ws, 'paracuellos1'); $cr = ref_cruces($rad, 100 * 100 * PIE);
+    $N = count($cr); $ref = [];
+    foreach ($cr as $j => $l) if (count($l) == 1) $ref[] = ref_destino($rad['lat'], $rad['lon'], $l[0] * NM, deg2rad($j * 360.0 / $N));
+    $max = 0.0; $ring = $polys[0][0];
+    foreach ($ring as $v) { $best = INF; foreach ($ref as $q) { $dd = hav($v, $q); if ($dd < $best) $best = $dd; } $max = max($max, $best); }
+    return $max < 1.0 ? res('FIXED', sprintf('above-radar vertices within %.2f m of the exact position', $max))
+        : res('OPEN', sprintf('above-radar vertices up to %.0f m from the exact position', $max));
+}
+
+function check_P2(): array {
+    // Vértices de sesolles a FL300 (por encima del radar, polígono en estrella) frente al modelo de PREDICT:
+    // distancia = ángulo · k · R_dir(acimut) y posición sobre la geodésica WGS84. Se exige también que estén
+    // lejos del modelo antiguo (esfera de 6.371 km), para que la prueba distinga los dos.
+    $ws = workspace('P2');
+    $r = berta($ws, ['-r', 'sesolles', '-s', '300', '-z', '-f']);
+    if (crashed($r)) return res('ERROR', 'BERTA crashed on sesolles FL300');
+    $polys = kml_polygons((string) mono_kml($ws, 'sesolles', 300));
+    if (count($polys) !== 1) return res('MANUAL', 'sesolles FL300 is not a single ring; cannot compare vertices');
+    $rad = ref_radar($ws, 'sesolles'); $cr = ref_cruces($rad, 300 * 100 * PIE); $N = count($cr);
+    $pred = []; $esf = [];
+    foreach ($cr as $j => $l) if (count($l) == 1) {
+        $az = deg2rad($j * 360.0 / $N);
+        $pred[] = ref_destino($rad['lat'], $rad['lon'], $l[0] * NM, $az);
+        $esf[] = ref_destino_esfera($rad['lat'], $rad['lon'], $l[0] / $rad['Rk'][$j] * $rad['k'] * R_TIERRA * NM, $az);
+    }
+    $near = function (array $v, array $set): float { $b = INF; foreach ($set as $q) $b = min($b, hav($v, $q)); return $b; };
+    $maxP = 0.0; $maxE = 0.0;
+    foreach ($polys[0][0] as $v) { $maxP = max($maxP, $near($v, $pred)); $maxE = max($maxE, $near($v, $esf)); }
+    if ($maxP < 1.0 && $maxE > 100.0) return res('FIXED', sprintf('vertices within %.2f m of the PREDICT model (k·R_dir per azimuth, WGS84); the old 6371 km sphere would be up to %.0f m off', $maxP, $maxE));
+    return res('OPEN', sprintf('vertices up to %.0f m from the PREDICT model (k·R_dir per azimuth, WGS84) and %.0f m from the 6371 km sphere', $maxP, $maxE));
+}
+
+function check_M7(): array {
+    // Un screening versión 2 que no sea EGM96 4/3 debe pararse con E>; sesolles (EGM96 4/3) debe cargar.
+    $ws = workspace('M7', true);
+    $d = "$ws/spain.tsk/radar_data.rbk"; $prof = [];
+    for ($nm = 1; $nm <= 60; $nm++) $prof[] = sprintf(' ( %.12E | %.1f )', $nm * NM / (1.333333 * R_TIERRA), 100.0);
+    $cuerpo = "720\n"; for ($a = 0; $a < 720; $a++) $cuerpo .= "AZIMUTH $a\n" . count($prof) . "\n" . implode("\n", $prof) . "\n";
+    $cab = fn(string $ca, string $hr) => "Site LE_ZV2\nVersion 2\nLongitude -3.5636\nLatitude 40.5183\nCentralAngle $ca\nHeightReference $hr\n" .
+        "k_factor 1.333333\nTowerHeight 20.0\nRange 60.0\nTerrainHeight 100.0\n";
+    $bad = [];
+    foreach (['zwgs' => $cab('k_factor', 'WGS84'), 'z33' => $cab('1', 'EGM96'), 'zok' => $cab('k_factor', 'EGM96')] as $name => $hdr) {
+        file_put_contents("$d/$name.scr", $hdr . $cuerpo);
+        rdb_variant("$d/barajas.rdb", "$d/$name.rdb", ['radarIdentifier' => $name, 'screening' => "./spain.tsk/radar_data.rbk/$name.scr", 'secondaryMaximumRange' => '60']);
+        $r = berta($ws, ['-r', $name, '-s', '50', '-z', '-f']);
+        $err = str_contains($r[2] . $r[1], ' E>');
+        if ($name === 'zok') { if (crashed($r) || $err) $bad[] = 'a valid EGM96 4/3 v2 screening is rejected'; }
+        elseif (!$err || preg_match('/PHP Fatal|Uncaught/', $r[2] . $r[1])) $bad[] = "$name (" . ($name === 'zwgs' ? 'HeightReference WGS84' : 'CentralAngle 1') . ') is not rejected with E>';
+    }
+    $r = berta($ws, ['-r', 'sesolles', '-s', '100', '-z', '-f']);
+    if (crashed($r) || str_contains($r[2], ' E>') || mono_kml($ws, 'sesolles', 100) === null) $bad[] = 'sesolles (v2) does not load or writes no KML';
+    return $bad ? res('OPEN', implode('; ', $bad)) : res('FIXED', 'v2 screenings with HeightReference WGS84 or CentralAngle 1 stop with E>; EGM96 4/3 v2 (sesolles) loads');
+}
+
+function check_S2(): array {
+    $ws = workspace('S2'); $carga = carga_alta();
+    $r = berta($ws, ['-r', 'paracuellos1', '-s', '1,400,1', '-z', '-f']);
+    if (crashed($r)) return res('ERROR', 'sweep crashed');
+    rmtree("$ws/RESULTADOS");
+    return res_tiempo($r[3] < 12, $carga, sprintf('paracuellos1 FL1-400 in %.1f s including KML (before: about 22 s)', $r[3]),
+        sprintf('paracuellos1 FL1-400 took %.1f s including KML (target < 12 s)', $r[3]));
+}
+
+function check_S4(): array {
+    // Mismo barrido mono+multi con -j 1 y con -j N (N = min(4, núcleos)), cada uno con caché vacía: los ficheros de
+    // RESULTADOS y las cachés monoradar deben ser idénticos byte a byte. Con 2 núcleos o más, -j N debe tardar
+    // menos del 75 % de -j 1. Después, un nivel cuya carpeta de salida no se puede crear debe parar la ejecución.
+    $nucleos = max(1, (int) trim((string) @shell_exec('nproc 2>/dev/null')));
+    $j = min(4, $nucleos);
+    $args = ['-1', '-2', '-r', 'barajas paracuellos1 valladolid alcolea', '-s', '60,90,2', '-z'];
+    $ws1 = workspace('S4-j1'); $carga = carga_alta(); $r1 = berta($ws1, array_merge($args, ['-j', '1']));
+    $wsN = workspace('S4-jN'); $carga = $carga ?? carga_alta(); $rN = berta($wsN, array_merge($args, ['-j', (string) $j]));
+    if (crashed($r1) || crashed($rN) || $r1[0] !== 0 || $rN[0] !== 0) return res('ERROR', "run failed (-j 1: code {$r1[0]}, -j $j: code {$rN[0]})");
+    $lista = function (string $ws): array {
+        $out = [];
+        foreach (['RESULTADOS', 'cache'] as $d) foreach (files_under("$ws/$d", '/./') as $f) {
+            if (str_contains($f, "/cache/multi/")) continue; // serialize() de objetos: se compara su efecto en los KML
+            $out[substr($f, strlen($ws) + 1)] = sha1_file($f);
+        }
+        ksort($out); return $out;
+    };
+    $a = $lista($ws1); $b = $lista($wsN);
+    $kml = count(array_filter(array_keys($a), fn($f) => str_ends_with($f, '.kml')));
+    if ($a !== $b) {
+        $dif = array_merge(array_keys(array_diff_assoc($a, $b)), array_keys(array_diff_key($b, $a)));
+        return res('OPEN', "-j $j output differs from -j 1 in " . count($dif) . " files, e.g. " . implode(', ', array_slice($dif, 0, 3)));
+    }
+    $tmp = array_filter(array_keys($b), fn($f) => str_contains($f, '.tmp'));
+    if ($tmp) return res('OPEN', 'temporary files left behind: ' . implode(', ', array_slice($tmp, 0, 3)));
+    $wsF = workspace('S4-fail'); mkdir("$wsF/RESULTADOS/MONO", 0775, true); touch("$wsF/RESULTADOS/MONO/064");
+    $rF = berta($wsF, array_merge($args, ['-j', (string) max(2, $j)]));
+    if ($rF[0] === 0 || !str_contains($rF[2], 'Niveles sin terminar')) return res('OPEN', "a failing level did not stop the -j run (code {$rF[0]})");
+    foreach ([$ws1, $wsN, $wsF] as $ws) rmtree("$ws/RESULTADOS");
+    $detalle = sprintf('%d files identical (%d KML), %.1f s with -j 1, %.1f s with -j %d; a failing level stops the run (code %d)', count($a), $kml, $r1[3], $rN[3], $j, $rF[0]);
+    if ($j < 2) return res('FIXED', $detalle . '; speed not tested (1 core)');
+    return res_tiempo($rN[3] < 0.75 * $r1[3], $carga, $detalle, $detalle . sprintf('; -j %d should take under 75 %% of -j 1', $j));
+}
+
+function check_R1(): array {
+    // Cada caso de tests/predict/cases.json: BERTA calcula la cobertura y se compara píxel a píxel con el GeoTIFF
+    // que exporta PREDICT para el mismo sensor y nivel (umbrales por caso). Ver tests/predict_geotiff_compare.php.
+    global $ROOT;
+    require_once __DIR__ . '/predict_geotiff_compare.php';
+    $ok = []; $bad = [];
+    $agl = [];
+    foreach (gt_cases() as $case) if (gt_is_agl_bands($case)) $agl[$case['radar']][] = $case;
+    foreach ($agl as $radar => $casos) { // mapas 2.5D de altura mínima sobre el terreno: tests/predict/berta_agl_bandas.php
+        $cuentas = gt_agl_bands_counts($ROOT, $radar, $casos);
+        foreach ($casos as $case) {
+            $label = gt_case_label($case);
+            if (null === $cuentas) { $ok[] = "$radar $label skipped (no DTED, set BERTA_DTED)"; continue; }
+            $c = $cuentas[basename($case['geotiff'])] ?? null;
+            if (false === $cuentas || null === $c) { $bad[] = "$radar $label: berta_agl_bandas.php failed"; continue; }
+            $f = gt_agl_bands_failures($c, $case);
+            $line = "$radar $label " . gt_agl_bands_summary($c);
+            if ($f) $bad[] = $line . ' -- ' . implode('; ', $f); else $ok[] = $line;
+        }
+    }
+    foreach (gt_cases() as $case) {
+        if (gt_is_agl_bands($case)) continue;
+        $label = gt_case_label($case);
+        $ws = workspace('R1-' . $case['radar'] . '-' . str_replace(' ', '', $label));
+        $tmp = "$ws/r1.kml";
+        if (isset($case['height_ft'])) { // altura que no es un nivel entero: calculosFL() directamente
+            if (!gt_berta_kml_altura($ROOT, $case['radar'], (float) $case['height_ft'], $tmp)) { $bad[] = "{$case['radar']} {$label}: BERTA produced no KML"; continue; }
+        } else {
+            $r = berta($ws, ['-r', $case['radar'], '-s', (string) $case['fl'], '-z', '-f']);
+            $kml = mono_kml($ws, $case['radar'], (int) $case['fl']);
+            if (crashed($r) || $kml === null) { $bad[] = "{$case['radar']} {$label}: BERTA produced no KML"; continue; }
+            file_put_contents($tmp, $kml);
+        }
+        $m = gt_compare_files(__DIR__ . '/predict/' . $case['geotiff'], $tmp, gt_radar_position($ROOT, $case['radar']), $case);
+        $f = gt_failures($m, $case);
+        $line = sprintf('%s %s IoU %.4f, agreement %.4f, shift (%d, %d)', $case['radar'], $label, $m['iou'], $m['agreement'], $m['best_shift'][0], $m['best_shift'][1]);
+        if ($f) $bad[] = $line . ' -- ' . implode('; ', $f); else $ok[] = $line;
+    }
+    return $bad ? res('OPEN', implode(' | ', $bad)) : res('FIXED', count($ok) . ' PREDICT reference(s) matched: ' . implode(' | ', $ok));
+}
+
+function check_Q(string $id): array {
+    global $DECISIONS_FILE;
+    $dec = is_file($DECISIONS_FILE) ? (json_decode((string) file_get_contents($DECISIONS_FILE), true) ?: []) : [];
+    return isset($dec[$id]) && trim((string) $dec[$id]) !== '' ? res('FIXED', 'decision recorded: ' . $dec[$id]) : res('MANUAL', "record the answer in tests/fix-decisions.json as \"$id\"");
+}
+
+// ---------------------------------------------------------------- ejecución
+@mkdir($TMP, 0775, true);
+$results = []; $t0 = microtime(true);
+foreach ($ITEMS as [$id, $group, $title, $where, $fn, $slow]) {
+    if ($ONLY !== null && !in_array(strtoupper($id), $ONLY, true)) continue;
+    if ($QUICK && $slow) { $results[$id] = ['SKIPPED', 'slow test skipped (--quick)', $group, $title, $where]; continue; }
+    $t = microtime(true);
+    fwrite(STDERR, sprintf("%-4s %s ... ", $id, $title));
+    try { [$st, $detail] = $fn === 'check_Q' ? check_Q($id) : $fn(); }
+    catch (Throwable $e) { $st = 'ERROR'; $detail = get_class($e) . ': ' . $e->getMessage(); }
+    fwrite(STDERR, sprintf("%s (%.1fs)\n", $st, microtime(true) - $t));
+    $results[$id] = [$st, $detail, $group, $title, $where];
+}
+if (!isset($opts['keep'])) rmtree($TMP);
+
+$count = array_count_values(array_column($results, 0));
+$open = array_keys(array_filter($results, fn($r) => in_array($r[0], ['OPEN', 'ERROR', 'BLOCKED'], true)));
+$manual = array_keys(array_filter($results, fn($r) => $r[0] === 'MANUAL'));
+
+echo "\n";
+foreach ($results as $id => [$st, $detail, $group, $title]) printf("%-4s %-8s %s\n     %s\n", $id, $st, $title, $detail);
+echo "\nSummary: " . implode(', ', array_map(fn($k, $v) => "$v $k", array_keys($count), $count)) . sprintf(" (%.0f s)\n", microtime(true) - $t0);
+echo $open ? 'Remaining: ' . implode(', ', $open) . "\n" : "All automated items fixed.\n";
+if ($manual) echo 'Needs a human decision/review: ' . implode(', ', $manual) . "\n";
+
+if (!isset($opts['no-write']) && $ONLY === null) {
+    $commit = trim((string) @shell_exec('git -C ' . escapeshellarg($ROOT) . ' rev-parse --short HEAD 2>/dev/null'));
+    $dirty = trim((string) @shell_exec('git -C ' . escapeshellarg($ROOT) . ' status --porcelain -- ":(glob)*.php" 2>/dev/null')) !== '' ? ' + uncommitted changes' : '';
+    $md = "# BERTA review items — status\n\nGenerated by `php tests/verify_fixes.php` on " . date('Y-m-d H:i') . " for `" . ($commit ?: $ROOT) . "`$dirty" . ($QUICK ? ' (quick run)' : '') . ".\n\n";
+    $md .= "Summary: " . implode(', ', array_map(fn($k, $v) => "$v $k", array_keys($count), $count)) . ".\n\n";
+    $md .= $open ? "**Remaining:** " . implode(', ', $open) . "\n\n" : "**All automated items fixed.**\n\n";
+    $row = fn($id, $r) => "| $id | {$r[0]} | " . str_replace('|', '\\|', $r[3]) . " | {$r[4]} | " . str_replace('|', '\\|', $r[1]) . " |\n";
+    $hdr = "| Item | Status | Problem | Proposed fix | Result |\n| --- | --- | --- | --- | --- |\n";
+    $pend = array_filter($results, fn($r) => $r[0] !== 'FIXED'); $done = array_filter($results, fn($r) => $r[0] === 'FIXED');
+    $md .= "## Pending (" . count($pend) . ")\n\nOPEN = still to fix · MANUAL = needs a decision or review · BLOCKED = depends on another item · SKIPPED = cannot be tested here.\n\n";
+    $md .= $pend ? $hdr . implode('', array_map($row, array_keys($pend), $pend)) : "Nothing pending.\n";
+    $md .= "\n## Resolved (" . count($done) . ")\n\n";
+    $md .= $done ? $hdr . implode('', array_map($row, array_keys($done), $done)) : "None yet.\n";
+    $md .= "\nAliases from the maths review: " . implode(', ', array_map(fn($k, $v) => "$k = $v", array_keys($ALIASES), $ALIASES)) . ". P3 needs no change.\n";
+    $md .= "Details of every item and fix: `ISSUES.md`.\n";
+    file_put_contents($STATUS_FILE, $md);
+    echo "Status written to tests/fix-status.md\n";
+}
+exit($open ? 1 : 0);

@@ -3,18 +3,6 @@ declare(strict_types=1);
 
 use Ifsnop\MartinezRueda as MR;
 
-/*
-// Quick test code
-$region_a =  [[[0,0], [0,1], [1,1], [1,0]]];
-$region_b = [[[1,0], [2,0], [2,1], [1,1]]];
-$pa = MR\Polygon::create()->fillFromArray($region_a);
-$pb = MR\Polygon::create()->fillFromArray($region_b);
-$result = MR\Algorithm::union($pa, $pb)->getArray();
-print_r($result);
-exit(0);
-
-*/
-
 /**
  * Inicializa un array con las coberturas en polígonos Martinez-Rueda
  * y una lista de sensores que tienen polígonos válidos. 
@@ -26,13 +14,20 @@ function init_polygons(array $coberturas)
 	foreach ($coberturas as $sensor => $contornos_por_sensor) {
 		if (false === $contornos_por_sensor['polygons'])
 			continue;
-		$sensores[] = $sensor;
 		$polygons = array();
 
 		foreach ($contornos_por_sensor['polygons'] as $indice => $polygon) {
+			if (!is_array($polygon) || count($polygon) < 3) {
+				continue; // anillo vacío o degenerado (p. ej. cachés antiguas con [[]])
+			}
 			$p = ramer_douglas_peucker($polygon, BERTA_RAMER_DOUGLAS_PEUCKER_PRECISION);
 			$polygons[] = $p;
 		}
+		if (0 == count($polygons)) {
+			logger(" N> El sensor {$sensor} no tiene cobertura válida a este nivel, se ignora");
+			continue;
+		}
+		$sensores[] = $sensor;
 		// print "RADAR:{$sensor} POLYCUENTA:" . count($contornos_por_sensor['polygons']) . PHP_EOL;
 		// print json_encode($contornos_por_sensor['polygons']) . PHP_EOL;
 		$mr_polygons[$sensor] = MR\Polygon::create()->fillFromArray($polygons);
@@ -47,23 +42,6 @@ function init_polygons(array $coberturas)
 }
 
 /**
- * Genera la cobertura suma de todos los radares
- * Devuelve un array normalizado
- *
- */
-function create_unica(array $mr_polygons, string $sensores, string $flWithPad): array
-{
-	$timer = microtime(true);
-	logger(" D> Generando cobertura única");
-	// function cache_operation(MR\Polygon $polygon1, MR\Polygon $polygon2, string $nombre_grupo_sensores, string $operation): MR\Polygon
-	// $p_mr1 = MR\Algorithm::unionMany($mr_polygons);
-	$p_mr1 = cache_operation($mr_polygons, null, $sensores, 'unionMany', $flWithPad);
-	$normalized = KML_normalizePolygonsForKML($p_mr1->getArray());
-	logger(" V> Finalizada cobertura única: " . round(microtime(true) - $timer, 3) . "s");
-	return $normalized;
-}
-
-/**
  * Funcion que calcula los distintos polígonos de cobertura a partir de la cobertura individual
  * de los polígonos incluidos en $coberturas y crea el kml correspondiente, con distintos
  * colores dependiendo del tipo de cobertura (simple, doble, triple, cuadruple, etc).
@@ -73,9 +51,11 @@ function create_unica(array $mr_polygons, string $sensores, string $flWithPad): 
  * @param int $fl nivel de vuelo seleccionado (ENTRADA)
  * @param array $calculoMode array con los modos de cálculo seleccionados (ENTRADA)
  * 'mode' => array('monoradar' => true, 'multiradar' => false, 'multiradar_unica' => false, 'list' => false)
+ * @param int $alMenos si es 1 o más, devuelve en $coberturaAlMenos la zona cubierta por al menos ese número de
+ *        radares (null si no hay ninguna), para el mapa de altitud mínima (SALIDA)
  * @return string kml completo con el resultado de los cálculos
  */
-function multicobertura(array &$coberturas, int $fl, array $calculoMode): false|string
+function multicobertura(array &$coberturas, int $fl, array $calculoMode, int $alMenos = 0, ?MR\Polygon &$coberturaAlMenos = null): false|string
 {
 	$timer = microtime(true);
 
@@ -112,149 +92,108 @@ function multicobertura(array &$coberturas, int $fl, array $calculoMode): false|
 	$mr_polygons = $ret['mr_polygons'];
 	logger(" D> Polígonos de sensores cacheados: " . implode(',', (array_keys($mr_polygons))));
 
-	$flm = round($fl * 100.0 * BERTA_FEET_TO_METERS, 2);
-    $flWithPad = str_pad((string) $fl, 3, "0", STR_PAD_LEFT);
+    $flWithPad = codigoNivel($fl);
     $radarWithFl = implode(',', $sensores) . "-" . $flWithPad;
 
+	// celdas = zonas cubiertas exactamente por un conjunto de radares, más la unión de todos
+	$refinado = multi_refinamiento($mr_polygons, $flWithPad);
+
+	// zona con al menos $alMenos radares: la unión de las celdas de ese grado o más, que no se solapan
+	if ($alMenos >= 1) {
+		$celdasAlMenos = array();
+		foreach ($refinado['celdas'] as $nombre_grupo_sensores => $poligono) {
+			if (count(explode(',', $nombre_grupo_sensores)) >= $alMenos) $celdasAlMenos[] = $poligono;
+		}
+		if (1 == $alMenos) {
+			$coberturaAlMenos = $refinado['union'];
+		} elseif (0 == count($celdasAlMenos)) {
+			$coberturaAlMenos = null;
+		} else {
+			$coberturaAlMenos = (1 == count($celdasAlMenos)) ? $celdasAlMenos[0] : MR\Algorithm::unionMany($celdasAlMenos);
+		}
+	}
+
+	// agrupar las celdas por número de radares que las cubren (mono, doble, triple...)
+	$celdas_por_nivel = array();
+	foreach ($refinado['celdas'] as $nombre_grupo_sensores => $poligono) {
+		$celdas_por_nivel[count(explode(',', $nombre_grupo_sensores))][$nombre_grupo_sensores] = $poligono;
+	}
+	ksort($celdas_por_nivel);
+
+	// resumen de áreas: km² de cada celda, de cada grado de cobertura (suma de sus celdas, que no se solapan)
+	// y de la unión. Va en la descripción de cada polígono.
+	$celdas_normalizadas = array();
+	$areas_celdas = array();
+	$areas_por_grado = array();
+	foreach ($celdas_por_nivel as $numero_solape => $celdas) {
+		ksort($celdas);
+		$celdas_por_nivel[$numero_solape] = $celdas;
+		$areas_por_grado[$numero_solape] = 0.0;
+		foreach ($celdas as $nombre_grupo_sensores => $poligono) {
+			$celdas_normalizadas[$nombre_grupo_sensores] = KML_normalizePolygonsForKML($poligono->getArray());
+			$areas_celdas[$nombre_grupo_sensores] = areaElipsoideKm2($celdas_normalizadas[$nombre_grupo_sensores]);
+			$areas_por_grado[$numero_solape] += $areas_celdas[$nombre_grupo_sensores];
+		}
+	}
+	$normalized = KML_normalizePolygonsForKML($refinado['union']->getArray());
+	$area_union = areaElipsoideKm2($normalized);
+	$resumen_grados = array();
+	foreach ($areas_por_grado as $numero_solape => $area) {
+		$resumen_grados[] = nombreGradoCobertura($numero_solape) . " " . sprintf('%.1f', $area);
+	}
+	logger(" I> Áreas " . textoNivel($fl) . " (km²): " . implode(", ", $resumen_grados) . "; unión " . sprintf('%.1f', $area_union));
+	$tabla_resumen = KML_tabla_resumen_areas($areas_por_grado, $area_union, $fl);
+	$lista_sensores = implode(", ", $sensores);
+	$nivel = KML_formato_nivel($fl);
+
 	logger(" I> Creando cobertura única/suma");
-	$normalized = create_unica($mr_polygons, implode(',', $sensores), $flWithPad);
-	$kml = KML_normalized2KML($normalized, 0, $sensores, $fl);
-	$kml = KML_create_folder('unica', $kml);
-		
+	$descripcion = KML_descripcion(array(
+		"Radares" => $lista_sensores,
+		"Cobertura" => "unión de " . count($sensores) . " radares",
+		"Nivel" => $nivel,
+		"Área" => KML_formato_km2($area_union),
+	), $tabla_resumen);
+	$kml_unica = KML_normalized2KML($normalized, 0, $sensores, $fl, modoAltitudKML(), $descripcion);
+	$kml_unica = KML_create_folder('unica', $kml_unica);
+
 	// si se selecciona única, sólo se genera la única y se vuelve.
 	if (isset($calculoMode['multiradar_unica']) && true === $calculoMode['multiradar_unica']) {
-		return $kml;
+		return $kml_unica;
 	}
 
-	$vsr = array(); // variaciones sin repetición
-	$vsr_count = 0;
-	for ($i = 1; $i <= count($sensores); $i++) {
-		$combinations = new Combinations($sensores);
-		$vsr[$i] = $combinations->getCombinations($i, false);
-		$vsr_count += count($vsr[$i]);
+	$timerCapas = microtime(true);
+	foreach ($celdas_por_nivel as $numero_solape => $celdas) {
+		$coverageNames_fixed = ($numero_solape >= count($coverageNames)) ? "de más de {$numero_solape}" : $coverageNames[$numero_solape];
+		logger(" N> == Cobertura $coverageNames_fixed: " . count($celdas) . " zonas");
+		$grado = nombreGradoCobertura($numero_solape) . " ({$numero_solape} radar" . (1 == $numero_solape ? "" : "es") . ")";
+		foreach ($celdas as $nombre_grupo_sensores => $poligono) {
+			$descripcion = KML_descripcion(array(
+				"Radares" => str_replace(",", ", ", $nombre_grupo_sensores),
+				"Cobertura" => $grado,
+				"Nivel" => $nivel,
+				"Área" => KML_formato_km2($areas_celdas[$nombre_grupo_sensores]) . " (" .
+					KML_formato_porcentaje($areas_celdas[$nombre_grupo_sensores], $area_union) . " de la unión)",
+			));
+			$coverages_per_level_KML[$numero_solape][$nombre_grupo_sensores] = KML_normalized2KML(
+				$celdas_normalizadas[$nombre_grupo_sensores], $numero_solape, explode(',', $nombre_grupo_sensores), $fl,
+				modoAltitudKML(), $descripcion
+			);
+		}
+		// polígono único del nivel: las celdas de un mismo nivel no se solapan
+		$union_nivel = (1 == count($celdas)) ? reset($celdas) : MR\Algorithm::unionMany(array_values($celdas));
+		$normalized = KML_normalizePolygonsForKML($union_nivel->getArray());
+		$descripcion = KML_descripcion(array(
+			"Radares" => $lista_sensores,
+			"Cobertura" => $grado . ", " . count($celdas) . " zona" . (1 == count($celdas) ? "" : "s"),
+			"Nivel" => $nivel,
+			"Área" => KML_formato_km2($areas_por_grado[$numero_solape]) . " (" .
+				KML_formato_porcentaje($areas_por_grado[$numero_solape], $area_union) . " de la unión)",
+		), $tabla_resumen);
+		$union_coverage_per_level_KML[$numero_solape] = KML_normalized2KML($normalized, $numero_solape, [(string) $numero_solape], $fl,
+			modoAltitudKML(), $descripcion);
 	}
-	logger(" D> " . $vsr_count . " estructuras generadas en " . round(microtime(true) - $timer, 3) . " segundos");
-
-	$sensores_interseccion_cache = array();
-	$sensores_suma_cache = array();
-
-	// cacheo de intersecciones y sumas
-	$ret = populate_cache($vsr, $vsr_count, $mr_polygons, $sensores_interseccion_cache, $sensores_suma_cache, $flWithPad);
-
-	logger(" D> count sensores_suma_cache: " . implode(',', array_keys($sensores_suma_cache)));
-	logger(" D> count sensores_interseccion_cache: " . implode(',', array_keys($sensores_interseccion_cache)));
-
-	// ejecución
-	$count = 1;
-	foreach ($vsr as $numero_solape => $grupo_solape) { // numero_solape = 1, 2, 3...
-		// $grupo_solape en la primera iteración serán los sensores individuales
-		if ($numero_solape >= count($coverageNames)) {
-			$coverageNames_fixed = "de más de {$numero_solape}";
-		} else {
-			$coverageNames_fixed = $coverageNames[$numero_solape];
-		}
-		logger(" N> == Calculando cobertura $coverageNames_fixed"); // mono, doble, triple, etc...
-		$coverages_per_level_KML[$numero_solape] = array();
-		$mr_polygons[$numero_solape] = array();
-	
-		foreach ($grupo_solape as $grupo_sensores) { // primera iteración, sensores individuales
-
-			logger(" V> $count/$vsr_count");
-			$count++;
-
-			// extraemos los sensores que van a intervenir en esta iteración
-			// mono cobertura del primer radar es el primer radar menos todos los demás
-			//$count_grupo_sensores = count($grupo_sensores);
-			$nombre_grupo_sensores = implode(',', $grupo_sensores);
-			$nombre_grupo_sensores_interseccion = implode('^', $grupo_sensores);
-			$grupo_sensores_suma = array_values(array_diff($sensores, $grupo_sensores));
-			// $count_grupo_sensores_suma = count($grupo_sensores_suma);
-			$nombre_grupo_sensores_suma = implode('+', $grupo_sensores_suma);
-
-			/** @var MR\Polygon $result_interseccion */
-			if ( !isset($sensores_interseccion_cache[$nombre_grupo_sensores_interseccion]) ) {
-				logger(" N> Intersección no existe, no hay resultado. Se buscó {$nombre_grupo_sensores_interseccion}");
-				continue;
-			}
-			$result_interseccion =  $sensores_interseccion_cache[$nombre_grupo_sensores_interseccion];
-			logger(" V> Intersección: $nombre_grupo_sensores_interseccion Polygon_count: " . ($result_interseccion !== false ? $result_interseccion->numPoints : 0));
-			if (0 == $result_interseccion->numPoints) {
-				logger(" N> Intersección vacia, no hay resultado. Se buscó: {$nombre_grupo_sensores_interseccion}");
-				continue;
-			}
-
-			/** @var MR\Polygon|bool $result_suma */
-			$result_suma = false;
-			if (isset($sensores_suma_cache[$nombre_grupo_sensores_suma])) {
-				$result_suma = $sensores_suma_cache[$nombre_grupo_sensores_suma];
-				logger(" D> Suma: $nombre_grupo_sensores_suma Polygon_count: " . ($result_suma !== false ? $result_suma->numPoints : 0));
-			} else {
-				logger(" D> Suma no existe, no hay resultado. Se buscó: {$nombre_grupo_sensores_suma}");
-				// pero no es un error
-			}
-
-			// ahora calculamos la diferencia de intersección - suma (para sacar la cobertura sólo del tipo $numero_solape)
-			$timer_difference = microtime(true);
-			/** @var MR\Polygon|bool $result_resta */
-			$result_resta = false;
-			if (false === $result_suma) {
-				$result_resta = $result_interseccion;
-			} else {
-				logger(" D> Calculando diferencia: {$nombre_grupo_sensores_interseccion} - {$nombre_grupo_sensores_suma}");
-				// $nombre_grupo_sensores_interseccion
-				// $nombre_grupo_sensores_suma
-				// CACHE AQUI
-				// $result_resta = MR\Algorithm::difference(
-				//	$result_interseccion,
-				//	$result_suma
-				//);
-				$result_resta = cache_operation($result_interseccion, $result_suma, "{$nombre_grupo_sensores_interseccion} - {$nombre_grupo_sensores_suma}", 'difference', $flWithPad);
-			}
-			logger(" D> Tiempo de resta: " . round(microtime(true) - $timer_difference, 3) . " segundos");
-
-			if ( false === $result_resta || 0 == $result_resta->numPoints ) {
-				logger(" V> Resta vacía, no hay resultado");
-				continue;
-			}
-			
-			// en mr_polygons guardamos para cada nivel de cobertura (mono, doble, triple) todos los polígonos que forman
-			// ese nivel
-			logger(" D> Polígono resultante: " . $result_resta->numPoints . " nivel: {$numero_solape}");
-			$mr_polygons[$numero_solape][$nombre_grupo_sensores_interseccion . "-" . $nombre_grupo_sensores_suma] = $result_resta;
-			$normalized = KML_normalizePolygonsForKML($result_resta->getArray());
-			$kml = KML_normalized2KML($normalized, $numero_solape , $grupo_sensores, $fl);
-
-			logger(" D> Calculada: nivel {$numero_solape} {$nombre_grupo_sensores} => {$nombre_grupo_sensores_interseccion} - ( {$nombre_grupo_sensores_suma} )");
-			// guardamos el kml para luego juntarlo en uno global, que contenga todos los niveles de cobertura
-			// y todos los radares
-			if (false !== $kml) {
-				$coverages_per_level_KML[$numero_solape][$nombre_grupo_sensores] = $kml;
-				// print json_encode(array_keys($coverages_per_level_KML[$numero_solape])) . PHP_EOL;
-				// print_r($coverages_per_level_KML[$numero_solape][$nombre_grupo_radares]);
-			}
-			/*
-			if ( $numero_solape==3) {
-				print json_encode($normalized);
-				print $kml . PHP_EOL;
-				exit(0);
-			}
-			*/
-		}
-
-	 	// sumar todos los polígonos de este nivel para generar un polígono único que represente la cobertura de este nivel
-		if ( !isset($mr_polygons[$numero_solape]) || (count($mr_polygons[$numero_solape]) < 1) ) {
-			logger(" D> No hay polígonos para el nivel {$numero_solape}, no se genera cobertura unificada");
-			continue;
-		}
-		// print_r($mr_polygons);
-		// print "numero_solape: $numero_solape" . PHP_EOL;
-		// print "count: " . count($mr_polygons[$numero_solape]) . PHP_EOL;
-		// print "listado: " . implode(',', array_keys($mr_polygons[$numero_solape])) . PHP_EOL;
-		$normalized = create_unica($mr_polygons[$numero_solape], (string) $numero_solape, $flWithPad);
-		$kml = KML_normalized2KML($normalized, $numero_solape, [(string)$numero_solape], $fl);
-		$union_coverage_per_level_KML[$numero_solape] = $kml;
-
-	}
+	logger(" I> Capas multiradar " . textoNivel($fl) . ": " . count($celdas_por_nivel) . " niveles, " . count($refinado['celdas']) .
+		" zonas, " . sprintf('%.2f', microtime(true) - $timerCapas) . "s");
 
 	// Estructura para meter los kml de los polígonos en carpetas
 	/*
@@ -278,7 +217,6 @@ function multicobertura(array &$coberturas, int $fl, array $calculoMode): false|
 	foreach ($coverages_per_level_KML as $numero_solape => $solapes) {
 		$kml_per_level = ""; // para cada tipo (mono, doble, triple) guardamos todos los kml
 		foreach($solapes as $nombre_grupos_radares => $kml_group) {
-			print "\t" . $nombre_grupos_radares . PHP_EOL;
 			$kml_per_level .= $kml_group;
 		}
 		if ( !empty($kml_per_level) ) {
@@ -287,7 +225,7 @@ function multicobertura(array &$coberturas, int $fl, array $calculoMode): false|
 		}
 	}
 
-	$kml = KML_create_folder('multiradar-directa', $kml_directa);
+	$kml = $kml_unica . KML_create_folder('multiradar-directa', $kml_directa);
 
 	// multiradar-inversa: por ejemplo, todas las coberturas en las que esté paracuellos1 ordenadas por niveles
  	$kml_inversa = "";
@@ -296,7 +234,9 @@ function multicobertura(array &$coberturas, int $fl, array $calculoMode): false|
 		foreach ($coverages_per_level_KML as $numero_solape => $solapes) {
 			$kml_per_level = "";
 			foreach($solapes as $nombre_grupos_radares => $kml_group) {
-				if ( false !== strpos($nombre_grupos_radares, $sensor) ) {
+				// el grupo es una lista de radares separada por comas: se comparan nombres completos, porque
+				// strpos() metía en la carpeta de paracuellos1 los grupos que sólo tienen paracuellos1-psr (X5)
+				if ( in_array($sensor, explode(',', $nombre_grupos_radares), true) ) {
 					$kml_per_level .= $kml_group;
 				}
 			}
@@ -319,140 +259,181 @@ function multicobertura(array &$coberturas, int $fl, array $calculoMode): false|
 	logger(" D> " . "Info memory_usage(" . convertBytes(memory_get_usage(false)) . ") " .
 		"Memory_peak_usage(" . convertBytes(memory_get_peak_usage(false)) . ")");
 	$timer_diff = microtime(true) - $timer;
-	logger(" V> Fin del cálculo de la cobertura multiradar, duración " . timer_unidades($timer_diff));
+	logger(" V> Fin del cálculo de la cobertura multiradar, duración " . formatoDuracion($timer_diff));
 		
 	return $kml;
 }
 
 /**
- * Función que genera la cache de intersecciones y sumas de radares, para poder calcular
- * la cobertura multiradar de forma más eficiente.
- * 
- * No se puede optimizar usando las funciones de unionMany y DifferenceMany porque
- * necesitamos guardar todos los resultados intermedios, dado que los usaremos más adelante
- * @param array $vsr array de variaciones sin repetición
- * @param int $vsr_count número total de combinaciones
- * @param array $mr_polygons array de polígonos Martinez-Rueda por radar
- * @param array &$sensores_interseccion_cache array de cache de intersecciones (referencia)
- * @param array &$sensores_suma_cache array de cache de sumas (referencia)
- * @return bool true si se ha generado la cache correctamente, false si no.
- * 
+ * Cobertura multiradar por refinamiento incremental, con caché en disco.
+ * El resultado se guarda con una clave que incluye el nivel de vuelo, los radares y el contenido de sus
+ * polígonos, de modo que un cambio en cualquier cobertura monoradar invalida la caché. El cálculo está en
+ * multi_refinar().
+ *
+ * @param array<string, MR\Polygon> $mr_polygons polígono de cada sensor
+ * @return array{celdas: array<string, MR\Polygon>, union: MR\Polygon} celdas: "a,b" => zona cubierta exactamente por a y b
  */
-function populate_cache(array $vsr, int $vsr_count, array &$mr_polygons, array &$sensores_interseccion_cache, array &$sensores_suma_cache, string $flWithPad)
+function multi_refinamiento(array $mr_polygons, string $flWithPad): array
 {
-	$sensores_interseccion_cache = array();
-	$sensores_suma_cache = array();
-
-	$count = 1;
-	$debug = false;
-
-	foreach ($vsr as $numero_solape => $grupo_solape) {
-		logger(" N> == Calculando cache para cobertura nivel {$numero_solape}"); // mono, doble, triple, etc...
-
-		foreach ($grupo_solape as $grupo_sensores) {
-			logger("$count/$vsr_count ", false);
-			$count++;
-			// print json_encode($grupo_radares) . " ";
-			$count_grupo_sensores = count($grupo_sensores);
-			// $grupo_sensores ya viene ordenado: clave canónica garantizada,
-            // dos grupos con los mismos sensores generan siempre la misma clave.
-			$nombre_grupo_sensores_suma = implode('+', $grupo_sensores);
-			$nombre_grupo_sensores_interseccion = implode('^', $grupo_sensores);
-
-			// Evita recalcular si este conjunto exacto ya salió en otra
-            // rama (otro nivel de solape, otro grupo) con el mismo resultado.
-            if (isset($sensores_interseccion_cache[$nombre_grupo_sensores_interseccion])
-                && isset($sensores_suma_cache[$nombre_grupo_sensores_suma])) {
-                if ($debug) logger(" D> hit directo de grupo completo: $nombre_grupo_sensores_interseccion");
-                continue;
-            }
-
-
-			// cacheamos en funcion de cuantos radares haya.
-			// si es solo uno, es directo
-			if ($count_grupo_sensores == 1) {
-				$result_interseccion = $mr_polygons[$grupo_sensores[0]];
-				$result_suma = $mr_polygons[$grupo_sensores[0]];
-				// si son dos radares, hay que coger los dos (serán los dos primeros)
-			} else if ($count_grupo_sensores == 2) { // estos nunca estarán en caché
-				// PRIMERO CACHEAMOS LA INTERSECCION
-				$subject = $mr_polygons[$grupo_sensores[0]];
-				$clipping = $mr_polygons[$grupo_sensores[1]];
-				// CACHEAR AQUI!!!!!
-				$result_interseccion = cache_operation($subject, $clipping, $nombre_grupo_sensores_interseccion, 'intersect', $flWithPad); //MR\Algorithm::intersect($subject, $clipping);
-				// LUEGO CACHEAMOS LA SUMA
-				$result_suma = cache_operation($subject, $clipping, $nombre_grupo_sensores_suma, 'union', $flWithPad); //MR\Algorithm::union($subject, $clipping);
-			} else { // 3 o más
-				// los anteriores ya están en la caché, sólo hay que calcular la suma/intersección con el nuevo
-				// se cogen todos los radares menos el último y se generan dos listas, subgrupo y el resto.
-				$subgrupo_sensores = array_slice(
-					$grupo_sensores,
-					0,
-					$count_grupo_sensores - 1
-				);
-				// nombre del último radar, para la intersección
-				$ultimo_sensor = $grupo_sensores[$count_grupo_sensores - 1]; // resto
-				$nombre_subgrupo_sensores_interseccion = implode('^', $subgrupo_sensores);
-				$nombre_subgrupo_sensores_suma = implode('+', $subgrupo_sensores);
-
-				$clipping = $mr_polygons[$ultimo_sensor];
-				$subject = $sensores_interseccion_cache[$nombre_subgrupo_sensores_interseccion];
-				if ($debug)
-					logger(" D> retrieved interseccion_cache: {$nombre_subgrupo_sensores_interseccion} md5: " . md5(serialize($subject)));
-				$result_interseccion = cache_operation($subject, $clipping, $nombre_grupo_sensores_interseccion, 'intersect', $flWithPad);
-				if ($debug)
-					logger(" D> stored interseccion_cache: $nombre_grupo_sensores_interseccion md5: " . md5(serialize($result_interseccion)));
-
-				$subject = $sensores_suma_cache[$nombre_subgrupo_sensores_suma];
-				if ($debug)
-					logger(" D> retrieved suma_cache: {$nombre_subgrupo_sensores_suma} md5: " . md5(serialize($subject)));
-				$result_suma = cache_operation($subject, $clipping, $nombre_grupo_sensores_suma, 'union', $flWithPad);
-				if ($debug)
-					logger(" D> stored suma_cache: $nombre_grupo_sensores_suma md5: " . md5(serialize($result_suma)));
-			}
-			if ( $debug ) {
-				logger("radares para interseccion: " . $nombre_grupo_sensores_interseccion . " ", false);
-				logger("radares para suma: " . $nombre_grupo_sensores_suma . " ", false);
-			}
-
-			$sensores_interseccion_cache[$nombre_grupo_sensores_interseccion] = $result_interseccion;
-			$sensores_suma_cache[$nombre_grupo_sensores_suma] = $result_suma;
+	ksort($mr_polygons);
+	$clave = sha1($flWithPad . '|' . implode(',', array_keys($mr_polygons)) . '|' . serialize($mr_polygons));
+	$ruta = "cache" . DIRECTORY_SEPARATOR . "multi" . DIRECTORY_SEPARATOR . $clave[0] . $clave[1] . DIRECTORY_SEPARATOR;
+	$fichero = $ruta . $clave . ".ser";
+	if (is_file($fichero)) {
+		$cacheado = unserialize(
+			(string) file_get_contents($fichero),
+			['allowed_classes' => [MR\Polygon::class, MR\Point::class]]
+		);
+		if (is_array($cacheado) && isset($cacheado['celdas'], $cacheado['union'])) {
+			logger(" D> Multicobertura recuperada de la caché {$fichero}");
+			logger(" I> Refinamiento " . (ctype_digit($flWithPad) ? "FL" : "") . "{$flWithPad}: recuperado de la caché, " . count($cacheado['celdas']) . " zonas");
+			return $cacheado;
 		}
-		logger(PHP_EOL, false);
 	}
-	if ($debug) {
-		foreach (array_keys($sensores_interseccion_cache) as $k)
-			logger(" D> cache interseccion: $k");
-		foreach (array_keys($sensores_suma_cache) as $k)
-			logger(" D> cache suma: $k");
+
+	$resultado = multi_refinar($mr_polygons, $flWithPad);
+	crearCarpetaResultados($ruta);
+	if (!escribirAtomico($fichero, serialize($resultado))) {
+		logger(" N> No se pudo guardar la caché multiradar >{$fichero}<");
 	}
-	return true;
+	return $resultado;
 }
 
-function cache_operation(array|MR\Polygon $polygon1, ?MR\Polygon $polygon2, string $nombre_grupo_sensores, string $operation, string $nivelVuelo): MR\Polygon
+/**
+ * Refinamiento incremental: al añadir el radar S, cada celda P se parte en P∩S (pasa a tener S) y P−S (se
+ * queda igual), y se añade S−(unión de los anteriores). Las celdas vacías se descartan, así que el trabajo
+ * depende del número de zonas de solape que existen y no de las 2^N−1 combinaciones de radares.
+ *
+ * Tres atajos que no cambian el resultado (medidos con 30 radares a FL200: 239 s antes, 14 s después):
+ *  - una celda cuya caja no toca la de S no se opera (la librería sólo mira las cajas después de normalizar y
+ *    segmentar los dos polígonos, así que no se ahorraba nada);
+ *  - P∩S y P−S salen del mismo barrido (combine), igual que S−unión y unión∪S;
+ *  - S se recorta antes a la caja de P (recortarACaja): P∩S = P∩(S∩caja) y P−S = P−(S∩caja) cuando P está
+ *    dentro de la caja, y el barrido sólo recorre los segmentos de S cercanos a P.
+ * Los segmentos de una celda que no cambia se reutilizan mientras siga igual.
+ *
+ * @param array<string, MR\Polygon> $mr_polygons polígono de cada sensor
+ * @return array{celdas: array<string, MR\Polygon>, union: MR\Polygon}
+ */
+function multi_refinar(array $mr_polygons, string $flWithPad): array
 {
-	$sha1 = sha1($nombre_grupo_sensores . $nivelVuelo);
-	$pathname = "cache" . DIRECTORY_SEPARATOR . "polygons" . DIRECTORY_SEPARATOR . $sha1[0] . $sha1[1] . DIRECTORY_SEPARATOR;
-	$filename = $pathname . $sha1 . ".json";
-	if (is_file($filename)) {
-		//logger(" D> Recuperando {$operation} de diskcache: {$nombre_grupo_sensores}");
-		$cached = unserialize(
-			file_get_contents($filename),
-			['allowed_classes' => [Ifsnop\MartinezRueda\Polygon::class, Ifsnop\MartinezRueda\Point::class]]
-		);
-		if (false !== $cached) {
-			//logger(" D> Cache HIT!");
-			return $cached;
+	ksort($mr_polygons);
+	$timer = microtime(true);
+	$barridos = 0;
+	$celdas = array();
+	$cajas = array();      // nombre => caja de la celda
+	$segmentos = array();  // nombre => segmentos de la celda (MR\Algorithm::segments), mientras no cambie
+	$union = null;
+	$totalRadares = count($mr_polygons);
+	logger(" I> Refinamiento multiradar " . (ctype_digit($flWithPad) ? "FL" : "") . "{$flWithPad}: {$totalRadares} radares (" . implode(', ', array_keys($mr_polygons)) . ")");
+	// progreso: como mucho una línea cada BERTA_PROGRESO_SEGUNDOS, al acabar un radar o dentro de uno largo
+	$ultimoProgreso = $timer;
+	$progreso = function (string $detalle) use (&$ultimoProgreso, $timer, $flWithPad): void {
+		$ahora = microtime(true);
+		if ($ahora - $ultimoProgreso >= BERTA_PROGRESO_SEGUNDOS) {
+			logger(" I> Refinamiento " . (ctype_digit($flWithPad) ? "FL" : "") . "{$flWithPad}: {$detalle}, " . sprintf('%.1f', $ahora - $timer) . "s");
+			$ultimoProgreso = $ahora;
+		}
+	};
+	$numeroRadar = 0;
+	foreach ($mr_polygons as $sensor => $S) {
+		$numeroRadar++;
+		$cajaS = MR\Algorithm::polygonBounds($S);
+		$anillosS = $S->getArray();
+		$nuevas = array();
+		$nuevasCajas = array();
+		$numeroZona = 0;
+		$totalZonas = count($celdas);
+		foreach ($celdas as $nombre => $P) {
+			$numeroZona++;
+			$progreso("radar {$numeroRadar}/{$totalRadares} ({$sensor}), zona {$numeroZona}/{$totalZonas}");
+			$recorte = MR\Algorithm::boundsOverlap($cajas[$nombre], $cajaS) ? recortarACaja($anillosS, $cajas[$nombre]) : null;
+			if (null !== $recorte) {
+				$segmentos[$nombre] ??= MR\Algorithm::segments($P);
+				$barrido = MR\Algorithm::combine($segmentos[$nombre], MR\Algorithm::segments($recorte)); $barridos++;
+				$interseccion = MR\Algorithm::polygon(MR\Algorithm::selectIntersect($barrido, false, false));
+				if ($interseccion->numPoints > 0) {
+					$nuevas[$nombre . ',' . $sensor] = $interseccion;
+					$nuevasCajas[$nombre . ',' . $sensor] = MR\Algorithm::polygonBounds($interseccion);
+					$resta = MR\Algorithm::polygon(MR\Algorithm::selectDifference($barrido, false, false));
+					unset($segmentos[$nombre]); // la celda cambia (o desaparece)
+					if ($resta->numPoints > 0) {
+						$nuevas[$nombre] = $resta;
+						$nuevasCajas[$nombre] = MR\Algorithm::polygonBounds($resta);
+					}
+					continue;
+				}
+			}
+			$nuevas[$nombre] = $P; // S no toca esta celda
+			$nuevasCajas[$nombre] = $cajas[$nombre];
+		}
+		if (null === $union) {
+			$solo = $S;
+			$union = $S;
+		} else {
+			$barrido = MR\Algorithm::combine(MR\Algorithm::segments($S), MR\Algorithm::segments($union)); $barridos++;
+			$solo = MR\Algorithm::polygon(MR\Algorithm::selectDifference($barrido, false, false));
+			$union = MR\Algorithm::polygon(MR\Algorithm::selectUnion($barrido, false, false));
+		}
+		if ($solo->numPoints > 0) {
+			$nuevas[$sensor] = $solo;
+			$nuevasCajas[$sensor] = MR\Algorithm::polygonBounds($solo);
+		}
+		$celdas = $nuevas;
+		$cajas = $nuevasCajas;
+		if ($numeroRadar < $totalRadares) {
+			$progreso("radar {$numeroRadar}/{$totalRadares} ({$sensor}), " . count($celdas) . " zonas");
 		}
 	}
+	logger(" I> Refinamiento " . (ctype_digit($flWithPad) ? "FL" : "") . "{$flWithPad}: " . count($celdas) . " zonas, {$barridos} barridos, " . sprintf('%.2f', microtime(true) - $timer) . "s");
+	return array('celdas' => $celdas, 'union' => $union);
+}
 
-	if (null === $polygon2) {
-		$result = MR\Algorithm::$operation($polygon1);
-	} else {
-		$result = MR\Algorithm::$operation($polygon1, $polygon2);
+/**
+ * Recorta cada anillo a la caja, ampliada un poco para que el polígono que la define quede estrictamente
+ * dentro (Sutherland–Hodgman contra los cuatro lados). Dentro de la caja, el resultado cubre exactamente los
+ * mismos puntos que el polígono original (también con agujeros); los tramos que añade van sobre el borde de
+ * la caja ampliada, fuera de la celda. Coste lineal en el número de vértices.
+ *
+ * @param array<int, array<int, array{0: float, 1: float}>> $anillos MR\Polygon::getArray()
+ * @param array{0: float, 1: float, 2: float, 3: float} $caja
+ * @return ?MR\Polygon null si no queda nada dentro de la caja
+ */
+function recortarACaja(array $anillos, array $caja): ?MR\Polygon
+{
+	$margen = 1e-7 * max(1.0, $caja[2] - $caja[0], $caja[3] - $caja[1]); // ~1 cm en grados
+	// eje (0 = x, 1 = y), valor del lado y sentido del interior
+	$lados = array(
+		array(0, $caja[0] - $margen, 1.0), array(0, $caja[2] + $margen, -1.0),
+		array(1, $caja[1] - $margen, 1.0), array(1, $caja[3] + $margen, -1.0),
+	);
+	$recortados = array();
+	foreach ($anillos as $anillo) {
+		foreach ($lados as [$eje, $valor, $sentido]) {
+			$n = count($anillo);
+			if ($n < 3) break;
+			$salida = array();
+			$a = $anillo[$n - 1];
+			$dentroA = ($a[$eje] - $valor) * $sentido >= 0;
+			foreach ($anillo as $b) {
+				$dentroB = ($b[$eje] - $valor) * $sentido >= 0;
+				if ($dentroA !== $dentroB) {
+					$t = ($valor - $a[$eje]) / ($b[$eje] - $a[$eje]);
+					$corte = array($a[0] + $t * ($b[0] - $a[0]), $a[1] + $t * ($b[1] - $a[1]));
+					$corte[$eje] = $valor; // exacto sobre el lado
+					$salida[] = $corte;
+				}
+				if ($dentroB) {
+					$salida[] = $b;
+				}
+				$a = $b;
+				$dentroA = $dentroB;
+			}
+			$anillo = $salida;
+		}
+		if (count($anillo) >= 3) {
+			$recortados[] = $anillo;
+		}
 	}
-	//logger(" D> Cache MISS! Guardando {$operation} en diskcache: {$nombre_grupo_sensores}");
-	crearCarpetaResultados($pathname);
-	file_put_contents($filename, serialize($result));
-	return $result;
+	return $recortados ? MR\Polygon::create()->fillFromArray($recortados) : null;
 }
