@@ -302,8 +302,11 @@ function ref_cruces(array $r, float $flm): array {
             $A = $dx * $dx + $dy * $dy; if ($A == 0.0) continue; $B = 2 * ($x1 * $dx + $y1 * $dy); $C = $f[$k]; $ts = [];
             if (($f[$k] < 0) !== ($f[$k + 1] < 0)) {
                 $s = sqrt(max(0.0, $B * $B - 4 * $A * $C)); $q = -0.5 * ($B + ($B >= 0 ? $s : -$s));
-                $best = null; foreach ([$q / $A, $q != 0.0 ? $C / $q : $q / $A] as $t) { $tc = max(0.0, min(1.0, $t)); if ($best === null || abs($tc - $t) < abs($best[0] - $best[1])) $best = [$tc, $t]; }
-                $ts[] = $best[0];
+                // f(t) es convexa y negativa entre sus raíces: al entrar en el círculo (f1 >= 0 > f2) el cruce es la
+                // raíz menor y al salir, la mayor. «La más cercana a [0, 1]» fallaba con los dos extremos sobre la
+                // circunferencia (nodos de mar a FL000, f = ±1 ulp): caían las dos dentro y a veces ganaba la otra.
+                $t1 = $q / $A; $t2 = $q != 0.0 ? $C / $q : $t1;
+                $ts[] = max(0.0, min(1.0, $f[$k] >= 0 ? min($t1, $t2) : max($t1, $t2)));
             } elseif ($f[$k] >= 0) {
                 $tv = -$B / (2 * $A);
                 if ($tv > 0 && $tv < 1 && ($C - $B * $B / (4 * $A)) < 0) { $s = sqrt($B * $B - 4 * $A * $C); $ts[] = (-$B - $s) / (2 * $A); $ts[] = (-$B + $s) / (2 * $A); }
