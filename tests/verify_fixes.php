@@ -69,6 +69,7 @@ $ITEMS = [
     ['O9', 'Output/options', 'Minimum coverage altitude map (--min-altitude): each point in the band of its lowest covered level, same with -j', 'inc.altitudMinima.php', 'check_O9', false],
     ['O10', 'Output/options', 'Unknown options and stray arguments were silently ignored (they must stop the run with an error and the help)', 'problemasArgumentos()', 'check_O10', false],
     ['O11', 'Output/options', 'Experimental --geopotential: flight levels at their geometric height (h = rH/(r-H)), own cache, same with -j, default unchanged', 'alturaNivelMetros()', 'check_O11', false],
+    ['O12', 'Output/options', 'Log levels: -q only errors, default without detail/debug, -v detail, -vv debug, result lines without date, same with -j', 'logger(), NivelLog', 'check_O12', false],
     ['E3', 'Maths', 'Fragile polygon union (20 m overlap, rounding): wrong points below the radar (= S1)', 'Change 6D', 'check_E3', false],
     ['E4', 'Maths', 'Terrain-shadow floor (staircase): not applicable, the PREDICT screening already includes the shadow', 'Q1: staircase flag removed', 'check_E4', false],
     ['E5', 'Maths', 'Feet constant 1/3.2808 instead of 0.3048', 'Change 1', 'check_E5', false],
@@ -511,7 +512,7 @@ function check_M6a(): array {
 
 function check_M6b(): array {
     $ws = workspace('M6b');
-    $r = berta($ws, ['-r', 'paracuellos1', '-s', '100', '-m', '60', '-z']);
+    $r = berta($ws, ['-r', 'paracuellos1', '-s', '100', '-m', '60', '-z', '-v']); // el mensaje es de detalle (-v)
     if (preg_match('/forzado un alcance de\s*([\d.]+)\s*NM/i', $r[2], $m)) return abs((float) $m[1] - 60) < 0.01 ? res('FIXED', 'log shows 60NM') : res('OPEN', "log shows {$m[1]}NM for -m 60");
     return res('MANUAL', 'forced-range log line not found (message changed?)');
 }
@@ -878,6 +879,50 @@ function check_O10(): array {
     }
     return $bad ? res('OPEN', implode('; ', $bad))
         : res('FIXED', count($malas) . ' bad command lines (unknown long/short option, stray radar, typo, missing value) stop with an error naming it and the help; 4 valid lines accepted');
+}
+
+function check_O12(): array {
+    // Nivel de cada línea de stderr por su forma: "fecha X> texto" o, sin fecha, una línea de resultado (Salida).
+    $niveles = function (string $err): array {
+        $n = ['E' => 0, 'N' => 0, 'I' => 0, 'V' => 0, 'D' => 0, 'sin fecha' => 0];
+        foreach (preg_split('/\R/', trim($err), -1, PREG_SPLIT_NO_EMPTY) as $l) {
+            if (preg_match('/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3} (?:\[\d+\/\d+\] )?([EINVD])> /', $l, $m)) $n[$m[1]]++;
+            elseif (!preg_match('/^\d{4}-\d\d-\d\d /', $l)) $n['sin fecha']++;
+        }
+        return $n;
+    };
+    $ws = workspace('O12');
+    $base = ['-r', 'sesolles', '-s', '100', '-z', '-f'];
+    $bad = [];
+    $r = berta($ws, array_merge($base, ['-q']));
+    if (crashed($r)) $bad[] = "-q failed (code {$r[0]})";
+    elseif ('' !== trim($r[2])) $bad[] = '-q wrote to stderr: ' . substr(trim($r[2]), 0, 120);
+    elseif (mono_kml($ws, 'sesolles', 100) === null) $bad[] = '-q wrote no KML';
+    $r = berta($ws, ['-r', 'noexiste', '-s', '100', '-q']);
+    if ($r[0] === 0 || $niveles($r[2])['E'] === 0) $bad[] = '-q hid the error for an unknown radar';
+    $r = berta($ws, $base);
+    $n = $niveles($r[2]);
+    if (crashed($r) || $n['I'] === 0) $bad[] = 'default run shows no I> lines';
+    if ($n['V'] + $n['D'] > 0) $bad[] = "default run shows detail/debug ({$n['V']} V>, {$n['D']} D>)";
+    if (!preg_match('/^Resultados: /m', $r[2])) $bad[] = 'default run has no undated result line';
+    $porDefecto = count(preg_split('/\R/', trim($r[2])));
+    $r = berta($ws, array_merge($base, ['-v']));
+    $n = $niveles($r[2]);
+    if ($n['V'] === 0 || $n['D'] > 0) $bad[] = "-v: {$n['V']} V>, {$n['D']} D> (want V> and no D>)";
+    foreach ([['-vv'], ['-v', '-v'], ['--verbose', '--verbose']] as $v) {
+        $n = $niveles(berta($ws, array_merge($base, $v))[2]);
+        if ($n['V'] === 0 || $n['D'] === 0) $bad[] = implode(' ', $v) . ": {$n['V']} V>, {$n['D']} D> (want both)";
+    }
+    $r = berta($ws, array_merge($base, ['-q', '-v']));
+    if ($r[0] === 0 || $niveles($r[2])['E'] === 0) $bad[] = '-q -v accepted';
+    $r = berta($ws, ['-r', 'sesolles', '-s', '100,120,10', '-z', '-f', '-j', '2', '-q']);
+    if (crashed($r)) $bad[] = "-j 2 -q failed (code {$r[0]})";
+    elseif ('' !== trim($r[2])) $bad[] = '-j 2 -q: the processes wrote to stderr: ' . substr(trim($r[2]), 0, 120);
+    $r = berta($ws, ['-r', 'sesolles', '-s', '100,120,10', '-z', '-f', '-j', '2']);
+    $n = $niveles($r[2]);
+    if ($n['V'] + $n['D'] > 0) $bad[] = "-j 2 default: processes show detail/debug ({$n['V']} V>, {$n['D']} D>)";
+    return $bad ? res('OPEN', implode('; ', $bad))
+        : res('FIXED', "-q silent (errors still shown), default {$porDefecto} lines without V>/D>, -v adds V>, -vv/-v -v adds D>, undated result line, -q -v rejected, same with -j 2");
 }
 
 function check_O11(): array {

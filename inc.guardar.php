@@ -623,16 +623,16 @@ function KML_write(string $filename, string $FL, string $content, bool $disableK
 
     if (true === $disableKmz || !class_exists('ZipArchive')) {
         // generar kml y volver
-        logger(" V> Guardando fichero {$filename}{$FL}.kml");
+        logger(NivelLog::Detalle, "Guardando fichero {$filename}{$FL}.kml");
         if (!escribirAtomico("{$filename}{$FL}.kml", $content)) {
-            logger(" E> Problema al guardar {$filename}{$FL}.kml");
+            logger(NivelLog::Error, "Problema al guardar {$filename}{$FL}.kml");
             exit(-1);
             //return false;
         }
         foreach ($adjuntos as $nombre => $datos) {
             $ruta = dirname("{$filename}{$FL}") . DIRECTORY_SEPARATOR . $nombre;
             if (!escribirAtomico($ruta, $datos)) { // con -j todos los niveles escriben la misma leyenda.png
-                logger(" E> Problema al guardar {$ruta}");
+                logger(NivelLog::Error, "Problema al guardar {$ruta}");
                 exit(-1);
             }
         }
@@ -640,24 +640,24 @@ function KML_write(string $filename, string $FL, string $content, bool $disableK
         return true;
     }
     $base = "{$filename}{$FL}"; // mismo nombre que la rama KML, con el nivel de vuelo (O1)
-    logger(" V> Guardando fichero {$base}.kmz");
+    logger(NivelLog::Detalle, "Guardando fichero {$base}.kmz");
 
     $zip = new ZipArchive();
     // open() devuelve true o un código de error entero (que también es "verdadero")
     $res = $zip->open("{$base}.kmz", ZipArchive::CREATE | ZipArchive::OVERWRITE);
     if ($res !== true) {
-        logger(" E> No se puede crear el fichero {$base}.kmz (código ZipArchive {$res})");
+        logger(NivelLog::Error, "No se puede crear el fichero {$base}.kmz (código ZipArchive {$res})");
         exit(-1);
     }
     // dentro del zip solo el nombre del fichero, sin la ruta
     foreach ($adjuntos as $nombre => $datos) {
         if (!$zip->addFromString($nombre, $datos)) {
-            logger(" E> Problema al añadir {$nombre} a {$base}.kmz");
+            logger(NivelLog::Error, "Problema al añadir {$nombre} a {$base}.kmz");
             exit(-1);
         }
     }
     if (!$zip->addFromString(basename($base) . ".kml", $content) || !$zip->close()) {
-        logger(" E> Problema al guardar {$base}.kmz");
+        logger(NivelLog::Error, "Problema al guardar {$base}.kmz");
         exit(-1);
     }
 
@@ -714,10 +714,10 @@ function directorioMultiradar(array $sensores, string $base): string
     }
     crearCarpetaResultados($ruta);
     if (!is_file($fichero) && !escribirAtomico($fichero, $lista)) {
-        logger(" E> No se puede escribir {$fichero}");
+        logger(NivelLog::Error, "No se puede escribir {$fichero}");
         exit(-1);
     }
-    logger(" I> Salida multiradar en >{$ruta}< (" . implode(', ', $sensores) . ")");
+    logger(NivelLog::Detalle, "Salida multiradar en >{$ruta}< (" . implode(', ', $sensores) . ")");
     return $ruta;
 }
 
@@ -731,16 +731,16 @@ function crearCarpetaResultados(string $ruta)
 {
 
     if (!is_dir($ruta)) {
-        logger(" D> Creando carpeta >{$ruta}<");
+        logger(NivelLog::Depuracion, "Creando carpeta >{$ruta}<");
         //clearstatcache();
         //$ruta = $ruta ."/". $radar['site'] . "/"; // /home/eval/berta/RESULTADOS/LE_VALLADOLID 
         // con -j varios procesos crean a la vez las mismas carpetas (por radar, de caché): si otro la ha
         // creado entre is_dir() y mkdir(), mkdir() falla pero la carpeta existe y no es un error
         if (@mkdir($ruta, BERTA_PERMISOS, true) || is_dir($ruta)) {
-            logger(" D> Carpeta >{$ruta}< creada correctamente");
+            logger(NivelLog::Depuracion, "Carpeta >{$ruta}< creada correctamente");
             return true;
         } else {
-            logger(" E> Error creando carpeta >{$ruta}<");
+            logger(NivelLog::Error, "Error creando carpeta >{$ruta}<");
             exit(-1);
             // return false;
         }

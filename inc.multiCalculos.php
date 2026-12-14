@@ -24,7 +24,7 @@ function init_polygons(array $coberturas)
 			$polygons[] = $p;
 		}
 		if (0 == count($polygons)) {
-			logger(" N> El sensor {$sensor} no tiene cobertura válida a este nivel, se ignora");
+			logger(NivelLog::Detalle, "El sensor {$sensor} no tiene cobertura válida a este nivel, se ignora");
 			continue;
 		}
 		$sensores[] = $sensor;
@@ -35,7 +35,7 @@ function init_polygons(array $coberturas)
 	sort($sensores);
 
 	if (0 == count($sensores) || 1 == count($sensores)) {
-		logger(" E> No existen coberturas suficientes para seguir calculando (init_polygons)");
+		logger(NivelLog::Error, "No existen coberturas suficientes para seguir calculando (init_polygons)");
 		return false;
 	}
 	return array('sensores' => $sensores, 'mr_polygons' => $mr_polygons);
@@ -60,7 +60,7 @@ function multicobertura(array &$coberturas, int $fl, array $calculoMode, int $al
 	$timer = microtime(true);
 
 	if ( count($coberturas) < 2 ) {
-		logger(" E> No existen coberturas suficientes para seguir calculando (multicobertura)");
+		logger(NivelLog::Error, "No existen coberturas suficientes para seguir calculando (multicobertura)");
 		return false;
 	}
 
@@ -90,7 +90,7 @@ function multicobertura(array &$coberturas, int $fl, array $calculoMode, int $al
 
 	$sensores = $ret['sensores'];
 	$mr_polygons = $ret['mr_polygons'];
-	logger(" D> Polígonos de sensores cacheados: " . implode(',', (array_keys($mr_polygons))));
+	logger(NivelLog::Depuracion, "Polígonos de sensores cacheados: " . implode(',', (array_keys($mr_polygons))));
 
     $flWithPad = codigoNivel($fl);
     $radarWithFl = implode(',', $sensores) . "-" . $flWithPad;
@@ -141,12 +141,12 @@ function multicobertura(array &$coberturas, int $fl, array $calculoMode, int $al
 	foreach ($areas_por_grado as $numero_solape => $area) {
 		$resumen_grados[] = nombreGradoCobertura($numero_solape) . " " . sprintf('%.1f', $area);
 	}
-	logger(" I> Áreas " . textoNivel($fl) . " (km²): " . implode(", ", $resumen_grados) . "; unión " . sprintf('%.1f', $area_union));
+	logger(NivelLog::Salida, "Áreas " . textoNivel($fl) . " (km²): " . implode(", ", $resumen_grados) . "; unión " . sprintf('%.1f', $area_union));
 	$tabla_resumen = KML_tabla_resumen_areas($areas_por_grado, $area_union, $fl);
 	$lista_sensores = implode(", ", $sensores);
 	$nivel = KML_formato_nivel($fl);
 
-	logger(" I> Creando cobertura única/suma");
+	logger(NivelLog::Detalle, "Creando cobertura única/suma");
 	$descripcion = KML_descripcion(array(
 		"Radares" => $lista_sensores,
 		"Cobertura" => "unión de " . count($sensores) . " radares",
@@ -164,7 +164,7 @@ function multicobertura(array &$coberturas, int $fl, array $calculoMode, int $al
 	$timerCapas = microtime(true);
 	foreach ($celdas_por_nivel as $numero_solape => $celdas) {
 		$coverageNames_fixed = ($numero_solape >= count($coverageNames)) ? "de más de {$numero_solape}" : $coverageNames[$numero_solape];
-		logger(" N> == Cobertura $coverageNames_fixed: " . count($celdas) . " zonas");
+		logger(NivelLog::Detalle, "Cobertura $coverageNames_fixed: " . count($celdas) . " zonas");
 		$grado = nombreGradoCobertura($numero_solape) . " ({$numero_solape} radar" . (1 == $numero_solape ? "" : "es") . ")";
 		foreach ($celdas as $nombre_grupo_sensores => $poligono) {
 			$descripcion = KML_descripcion(array(
@@ -192,7 +192,7 @@ function multicobertura(array &$coberturas, int $fl, array $calculoMode, int $al
 		$union_coverage_per_level_KML[$numero_solape] = KML_normalized2KML($normalized, $numero_solape, [(string) $numero_solape], $fl,
 			modoAltitudKML(), $descripcion);
 	}
-	logger(" I> Capas multiradar " . textoNivel($fl) . ": " . count($celdas_por_nivel) . " niveles, " . count($refinado['celdas']) .
+	logger(NivelLog::Detalle, "Capas multiradar " . textoNivel($fl) . ": " . count($celdas_por_nivel) . " niveles, " . count($refinado['celdas']) .
 		" zonas, " . sprintf('%.2f', microtime(true) - $timerCapas) . "s");
 
 	// Estructura para meter los kml de los polígonos en carpetas
@@ -256,10 +256,10 @@ function multicobertura(array &$coberturas, int $fl, array $calculoMode, int $al
 	$kml .= KML_create_folder('multiradar-union', $kml_union);
 	
 	// writeKMZ !!!!
-	logger(" D> " . "Info memory_usage(" . convertBytes(memory_get_usage(false)) . ") " .
+	logger(NivelLog::Depuracion, "Info memory_usage(" . convertBytes(memory_get_usage(false)) . ") " .
 		"Memory_peak_usage(" . convertBytes(memory_get_peak_usage(false)) . ")");
 	$timer_diff = microtime(true) - $timer;
-	logger(" V> Fin del cálculo de la cobertura multiradar, duración " . formatoDuracion($timer_diff));
+	logger(NivelLog::Detalle, "Fin del cálculo de la cobertura multiradar, duración " . formatoDuracion($timer_diff));
 		
 	return $kml;
 }
@@ -285,8 +285,8 @@ function multi_refinamiento(array $mr_polygons, string $flWithPad): array
 			['allowed_classes' => [MR\Polygon::class, MR\Point::class]]
 		);
 		if (is_array($cacheado) && isset($cacheado['celdas'], $cacheado['union'])) {
-			logger(" D> Multicobertura recuperada de la caché {$fichero}");
-			logger(" I> Refinamiento " . (ctype_digit($flWithPad) ? "FL" : "") . "{$flWithPad}: recuperado de la caché, " . count($cacheado['celdas']) . " zonas");
+			logger(NivelLog::Depuracion, "Multicobertura recuperada de la caché {$fichero}");
+			logger(NivelLog::Detalle, "Refinamiento " . (ctype_digit($flWithPad) ? "FL" : "") . "{$flWithPad}: recuperado de la caché, " . count($cacheado['celdas']) . " zonas");
 			return $cacheado;
 		}
 	}
@@ -294,7 +294,7 @@ function multi_refinamiento(array $mr_polygons, string $flWithPad): array
 	$resultado = multi_refinar($mr_polygons, $flWithPad);
 	crearCarpetaResultados($ruta);
 	if (!escribirAtomico($fichero, serialize($resultado))) {
-		logger(" N> No se pudo guardar la caché multiradar >{$fichero}<");
+		logger(NivelLog::Aviso, "No se pudo guardar la caché multiradar >{$fichero}<");
 	}
 	return $resultado;
 }
@@ -325,13 +325,13 @@ function multi_refinar(array $mr_polygons, string $flWithPad): array
 	$segmentos = array();  // nombre => segmentos de la celda (MR\Algorithm::segments), mientras no cambie
 	$union = null;
 	$totalRadares = count($mr_polygons);
-	logger(" I> Refinamiento multiradar " . (ctype_digit($flWithPad) ? "FL" : "") . "{$flWithPad}: {$totalRadares} radares (" . implode(', ', array_keys($mr_polygons)) . ")");
+	logger(NivelLog::Detalle, "Refinamiento multiradar " . (ctype_digit($flWithPad) ? "FL" : "") . "{$flWithPad}: {$totalRadares} radares (" . implode(', ', array_keys($mr_polygons)) . ")");
 	// progreso: como mucho una línea cada BERTA_PROGRESO_SEGUNDOS, al acabar un radar o dentro de uno largo
 	$ultimoProgreso = $timer;
 	$progreso = function (string $detalle) use (&$ultimoProgreso, $timer, $flWithPad): void {
 		$ahora = microtime(true);
 		if ($ahora - $ultimoProgreso >= BERTA_PROGRESO_SEGUNDOS) {
-			logger(" I> Refinamiento " . (ctype_digit($flWithPad) ? "FL" : "") . "{$flWithPad}: {$detalle}, " . sprintf('%.1f', $ahora - $timer) . "s");
+			logger(NivelLog::Info, "Refinamiento " . (ctype_digit($flWithPad) ? "FL" : "") . "{$flWithPad}: {$detalle}, " . sprintf('%.1f', $ahora - $timer) . "s");
 			$ultimoProgreso = $ahora;
 		}
 	};
@@ -385,7 +385,7 @@ function multi_refinar(array $mr_polygons, string $flWithPad): array
 			$progreso("radar {$numeroRadar}/{$totalRadares} ({$sensor}), " . count($celdas) . " zonas");
 		}
 	}
-	logger(" I> Refinamiento " . (ctype_digit($flWithPad) ? "FL" : "") . "{$flWithPad}: " . count($celdas) . " zonas, {$barridos} barridos, " . sprintf('%.2f', microtime(true) - $timer) . "s");
+	logger(NivelLog::Detalle, "Refinamiento " . (ctype_digit($flWithPad) ? "FL" : "") . "{$flWithPad}: " . count($celdas) . " zonas, {$barridos} barridos, " . sprintf('%.2f', microtime(true) - $timer) . "s");
 	return array('celdas' => $celdas, 'union' => $union);
 }
 

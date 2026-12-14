@@ -102,7 +102,7 @@ function perfil_agl(array &$radar, TileSet $dted): array
     $avisos = defined('BERTA_PROGRESO_SEGUNDOS') ? BERTA_PROGRESO_SEGUNDOS : 5.0;
     $ultimoAviso = $timer;
     $puntosTotal = 0;
-    logger(" I> Leyendo el terreno DTED bajo los {$total} radiales de {$radar['radar']} (una vez por radar y proceso)");
+    logger(NivelLog::Info, "Leyendo el terreno DTED bajo los {$total} radiales de {$radar['radar']} (una vez por radar y proceso)");
     // radial a radial y en orden de acimut: radiales vecinos pasan por las mismas hojas, y un radial pasa por unas
     // 8 a 15 entre los tres niveles, así que con 24 hojas abiertas casi ninguna se vuelve a abrir. Pedir el DTED
     // de sectores de 90 radiales de una vez no es más rápido; con 12 hojas, cualquier orden tarda el doble.
@@ -112,10 +112,10 @@ function perfil_agl(array &$radar, TileSet $dted): array
         $puntosTotal += $resultado[$azimut]['n'];
         if (microtime(true) - $ultimoAviso >= $avisos) {
             $ultimoAviso = microtime(true);
-            logger(" I> Terreno DTED de {$radar['radar']}: " . ($azimut + 1) . "/{$total} radiales, " . round($ultimoAviso - $timer) . "s");
+            logger(NivelLog::Info, "Terreno DTED de {$radar['radar']}: " . ($azimut + 1) . "/{$total} radiales, " . round($ultimoAviso - $timer) . "s");
         }
     }
-    logger(" I> Terreno DTED de {$radar['radar']}: " . round($puntosTotal / 1e6, 1) . " millones de puntos (" .
+    logger(NivelLog::Info, "Terreno DTED de {$radar['radar']}: " . round($puntosTotal / 1e6, 1) . " millones de puntos (" .
         round(microtime(true) - $timer, 1) . "s)");
     return $cache[$clave] = $resultado;
 }
@@ -337,25 +337,25 @@ function dtedAGL(?string $raiz = null): TileSet
 function calculosNivelAGL(array $radar, int $pies, bool $calculoCono = false): array|false
 {
     if (($radar['screening']['version'] ?? 1) < 2) {
-        logger(" E> --agl necesita un screening v2 (con el terreno de PREDICT) y el de {$radar['radar']} es v1");
+        logger(NivelLog::Error, "--agl necesita un screening v2 (con el terreno de PREDICT) y el de {$radar['radar']} es v1");
         exit(-1);
     }
     // sin DTED el terreno sería 0 m en todas partes y la cobertura saldría mal sin ningún aviso; los radares
     // están en tierra, así que basta con mirar su posición
     $latRadar = rad2deg($radar['lat_rad']); $lonRadar = rad2deg($radar['lon_rad']);
     if (null === dtedAGL()->elevation($latRadar, $lonRadar)) {
-        logger(" E> No hay DTED en la posición de {$radar['radar']} (" . round($latRadar, 4) . ", " . round($lonRadar, 4) .
+        logger(NivelLog::Error, "No hay DTED en la posición de {$radar['radar']} (" . round($latRadar, 4) . ", " . round($lonRadar, 4) .
             "): revise --dted o BERTA_DTED");
         exit(-1);
     }
     $hm = $pies * BERTA_FEET_TO_METERS;
-    logger(" D> Altitud del radar: " . round($radar['screening']['towerHeight'] + $radar['screening']['terrainHeight']) .
+    logger(NivelLog::Depuracion, "Altitud del radar: " . round($radar['screening']['towerHeight'] + $radar['screening']['terrainHeight']) .
         "m, nivel: " . round($hm) . "m sobre el terreno / " . textoNivel($pies));
     $timer = microtime(true);
     $polygons = calculosAGL($radar, $hm, dtedAGL(), $calculoCono);
-    logger(" D> Cobertura AGL de {$radar['radar']} a " . textoNivel($pies) . " (" . round(microtime(true) - $timer, 2) . "s)");
+    logger(NivelLog::Depuracion, "Cobertura AGL de {$radar['radar']} a " . textoNivel($pies) . " (" . round(microtime(true) - $timer, 2) . "s)");
     if (!tieneCobertura($polygons)) {
-        logger(" I> No existe cobertura para el sensor {$radar['radar']} a " . textoNivel($pies));
+        logger(NivelLog::Detalle, "No existe cobertura para el sensor {$radar['radar']} a " . textoNivel($pies));
         return false;
     }
     return $polygons;

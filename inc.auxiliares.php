@@ -143,23 +143,72 @@ function convertBytes(float $size) {
         return @round($size / pow(1024, ($i = (int)floor(log($size, 1024)))), 1) . '' . $unit[$i];
 }
 
-/*
- * escribe la cadena enviada a stderr, añadiendo fecha
- * si insert_EOL, añade fecha y salto de línea
- * @param string $str cadena a imprimir
- * @param bool $insert_EOL por defecto pone fecha y salgo de línea, si se pasa false, imprime el texto sin modificar
- * 
- * @return bool siempre verdadero
- */
-function logger(string $str, bool $insert_EOL = true) {
+// Verbosidad del log (-q, por defecto, -v, -vv): cada mensaje se escribe si su nivel lo permite (NivelLog::minima()).
+const BERTA_LOG_SILENCIOSO = 0;
+const BERTA_LOG_NORMAL = 1;
+const BERTA_LOG_DETALLE = 2;
+const BERTA_LOG_DEPURACION = 3;
 
-    $d = new DateTime();
-    if ( $insert_EOL )
-        $ret = $d->format("Y-m-d H:i:s.v") . $str . PHP_EOL;
-    else
-        $ret = $str;
-    fwrite(STDERR, $ret);
-    return true;
+/**
+ * Nivel de un mensaje de log. Las líneas llevan fecha y letra ("2026-12-14 15:43:51.487 I> texto"), salvo Salida,
+ * que escribe el texto tal cual: es el resultado que lee una persona (ficheros escritos, áreas, fin).
+ */
+enum NivelLog
+{
+    case Error;       // la ejecución falla; se ve siempre, también con -q
+    case Aviso;       // hay resultado, pero conviene saber algo
+    case Info;        // hitos y pasadas largas
+    case Salida;      // resultado para el usuario, sin fecha ni letra
+    case Detalle;     // por radar, nivel o fichero (-v)
+    case Depuracion;  // memoria, tiempos internos, parámetros (-vv)
+
+    /** Letra de la línea ('' para Salida, que no la lleva). */
+    public function letra(): string
+    {
+        return match ($this) {
+            self::Error => 'E', self::Aviso => 'N', self::Info => 'I',
+            self::Salida => '', self::Detalle => 'V', self::Depuracion => 'D',
+        };
+    }
+
+    /** Verbosidad mínima a la que se escribe. */
+    public function minima(): int
+    {
+        return match ($this) {
+            self::Error => BERTA_LOG_SILENCIOSO,
+            self::Aviso, self::Info, self::Salida => BERTA_LOG_NORMAL,
+            self::Detalle => BERTA_LOG_DETALLE,
+            self::Depuracion => BERTA_LOG_DEPURACION,
+        };
+    }
+}
+
+/**
+ * Verbosidad activa del log. Sin argumento la devuelve; con uno, la cambia (la fija main.php con -q, -v o -vv,
+ * antes de procesar el resto de opciones). Por defecto, BERTA_LOG_NORMAL.
+ */
+function nivelLog(?int $nuevo = null): int
+{
+    static $nivel = BERTA_LOG_NORMAL;
+    if (null !== $nuevo) {
+        $nivel = max(BERTA_LOG_SILENCIOSO, min(BERTA_LOG_DEPURACION, $nuevo));
+    }
+    return $nivel;
+}
+
+/**
+ * Escribe un mensaje en stderr si la verbosidad activa lo permite: "fecha letra> texto" o, con NivelLog::Salida,
+ * el texto solo. stdout queda para lo que no es log (la lista de -l, la ayuda, las marcas internas de -j).
+ */
+function logger(NivelLog $nivel, string $texto): void
+{
+    if ($nivel->minima() > nivelLog()) {
+        return;
+    }
+    $linea = (NivelLog::Salida === $nivel)
+        ? $texto
+        : (new DateTime())->format("Y-m-d H:i:s.v") . " {$nivel->letra()}> {$texto}";
+    fwrite(STDERR, $linea . PHP_EOL);
 }
 
 /**

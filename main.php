@@ -75,7 +75,7 @@ $config = array(
 relanzarConJit();
 programaPrincipal($config);
 
-logger (" V> " . "Info memory_usage(" . convertBytes(memory_get_usage(false)) . ") " .
+logger(NivelLog::Depuracion, "memory_usage(" . convertBytes(memory_get_usage(false)) . ") " .
     "Memory_peak_usage(" . convertBytes(memory_get_peak_usage(false)) . ")");
 
 exit(0);
@@ -115,6 +115,22 @@ function etiquetasOpciones(array $config, bool $multi): array
         $etiquetas['única'] = "sólo la cobertura única (unión de todos los radares)";
     }
     return $etiquetas;
+}
+
+/**
+ * Verbosidad del log pedida en la línea de comandos: -q (o --quiet) sólo errores; cada -v (o --verbose) sube un
+ * nivel sobre el normal (-v detalle, -vv depuración). getopt() devuelve un array cuando una opción se repite.
+ * Devuelve null si se combinan -q y -v.
+ */
+function verbosidadOpciones(array $options): ?int
+{
+    $cuenta = fn(string $k): int => isset($options[$k]) ? (is_array($options[$k]) ? count($options[$k]) : 1) : 0;
+    $q = $cuenta('q') + $cuenta('quiet');
+    $v = $cuenta('v') + $cuenta('verbose');
+    if ($q > 0 && $v > 0) {
+        return null;
+    }
+    return $q > 0 ? BERTA_LOG_SILENCIOSO : min(BERTA_LOG_DEPURACION, BERTA_LOG_NORMAL + $v);
 }
 
 /**
@@ -293,6 +309,8 @@ function printHelp()
             ['-z, --disable-kmz', 'Escribe KML en vez de KMZ.'],
             ['-f, --force', 'Ignora la caché y recalcula.'],
             ['-j, --jobs N|auto', 'Calcula N niveles a la vez, en N procesos; auto según núcleos y memoria (por defecto 1).'],
+            ['-q, --quiet', 'Sólo muestra los errores.'],
+            ['-v, --verbose', 'Muestra el detalle de cada radar, nivel y fichero; -vv, también la depuración.'],
             ['-h, --help', 'Muestra esta ayuda.'],
         ),
     );
@@ -329,13 +347,15 @@ function programaPrincipal(array $config)
     $shortopts .= "k:"; // lee directamente un fichero de screening sin usar radar database
     $shortopts .= "j:"; // procesos en paralelo
     $shortopts .= "O:"; // directorio de salida
-    $longopts = array("radar-list:", "max-range:", "monoradar", "multiradar", "unica", "force", "list", "radar-data:", "help", "steps:", "cone", "disable-kmz", "screening-file:", "jobs:", "trabajador:", "output-dir:", "min-altitude::", "palette:", "geopotential", "agl", "dted:");
+    $shortopts .= "q"; // sólo errores en el log
+    $shortopts .= "v"; // más detalle en el log (-vv: depuración)
+    $longopts = array("radar-list:", "max-range:", "monoradar", "multiradar", "unica", "force", "list", "radar-data:", "help", "steps:", "cone", "disable-kmz", "screening-file:", "jobs:", "trabajador:", "output-dir:", "min-altitude::", "palette:", "geopotential", "agl", "dted:", "quiet", "verbose");
     // getopt() ignora en silencio las opciones que no conoce y deja de leer en el primer argumento suelto (por
     // ejemplo "-r barajas paracuellos1" sin comillas también descartaba todo lo que venía detrás): se revisa antes
     $problemas = problemasArgumentos(array_slice($_SERVER['argv'] ?? array(), 1), $shortopts, $longopts);
     if ($problemas) {
         foreach ($problemas as $problema) {
-            logger(" E> {$problema}");
+            logger(NivelLog::Error, "{$problema}");
         }
         printHelp();
         exit(-1);
@@ -345,8 +365,21 @@ function programaPrincipal(array $config)
         printHelp();
         exit(0);
     }
+    // verbosidad del log antes que el resto de opciones, que ya escriben mensajes
+    $nivel = verbosidadOpciones($options);
+    if (null === $nivel) {
+        logger(NivelLog::Error, "-q (sólo errores) no se puede combinar con -v");
+        printHelp();
+        exit(-1);
+    }
+    nivelLog($nivel);
     foreach ($options as $key => $value) {
         switch ($key) {
+            case 'q':
+            case 'quiet':
+            case 'v':
+            case 'verbose':
+                break; // ya aplicadas por verbosidadOpciones()
             case 'help':
             case 'h':
                 printHelp();
@@ -356,7 +389,7 @@ function programaPrincipal(array $config)
 		if (is_string($value) && is_file($value)) {
 		    crearRdbFromScreeningV2($value);
 		} else {
-		    logger(" E> Se necesita un fichero para procesar su screening y generar un rdb asociado.");
+		    logger(NivelLog::Error, "Se necesita un fichero para procesar su screening y generar un rdb asociado.");
 		    exit(-1);
 		}
 		break;
@@ -370,7 +403,7 @@ function programaPrincipal(array $config)
             case 'radar-data':
             case 'd':
                 if (is_array($value)) {
-                    logger(" E> Solo se puede especificar un path para la base de datos de radares");
+                    logger(NivelLog::Error, "Solo se puede especificar un path para la base de datos de radares");
                     exit(-1);
                 }
                 $config['radar-data'] = $value;
@@ -383,39 +416,41 @@ function programaPrincipal(array $config)
                     // un radar repetido se calcularía dos veces por nivel y contaría doble en la multiradar
                     $repetidos = array_unique(array_diff_assoc($sensores, array_unique($sensores)));
                     if ($repetidos) {
-                        logger(" N> Radares repetidos en -r, se usan una vez: " . implode(", ", $repetidos));
+                        logger(NivelLog::Aviso, "Radares repetidos en -r, se usan una vez: " . implode(", ", $repetidos));
                     }
                     $config['sensores'] = array_values(array_unique($sensores));
                 } // else coje la lista completa por defecto
-                logger(" I> BERTA " . BERTA_VERSION);
-                logger(" I> Ejecutando con la siguiente selección de sensor(es) (" . implode(",", $config['sensores']) . ")");
+                if (!isset($options['trabajador'])) { // los procesos de -j no la repiten
+                    logger(NivelLog::Info, "BERTA " . BERTA_VERSION);
+                }
+                logger(isset($options['trabajador']) ? NivelLog::Detalle : NivelLog::Info, "Ejecutando con la siguiente selección de sensor(es) (" . implode(",", $config['sensores']) . ")");
                 break;
             case 'cone':
             case 'c':
                 $config['cone'] =  true;
-                logger(" I> Implementando cálculo del cono de silencio en cobertura");
+                logger(NivelLog::Detalle, "Implementando cálculo del cono de silencio en cobertura");
                 break;
             case 'agl':
                 $config['agl'] = true;
-                logger(" I> Niveles AGL: -s en pies sobre el terreno (DTED de PREDICT)");
+                logger(NivelLog::Detalle, "Niveles AGL: -s en pies sobre el terreno (DTED de PREDICT)");
                 break;
             case 'dted':
                 if (!is_string($value) || !is_dir($value)) {
-                    logger(" E> --dted necesita un directorio con el DTED (una sola vez)");
+                    logger(NivelLog::Error, "--dted necesita un directorio con el DTED (una sola vez)");
                     exit(-1);
                 }
                 $config['dted'] = $value;
                 break;
             case 'geopotential':
                 $config['geopotencial'] = true;
-                logger(" I> FL como altitud geopotencial ISA, convertida a geométrica (experimental): FL300 = 9.157 m en vez de 9.144 m");
+                logger(NivelLog::Detalle, "FL como altitud geopotencial ISA, convertida a geométrica (experimental): FL300 = 9.157 m en vez de 9.144 m");
                 break;
             case 'max-range':
             case 'm':
                 $config['max-range'] = doubleval($value);
-                logger(" I> Alcance forzado a {$config['max-range']}NM");
+                logger(NivelLog::Detalle, "Alcance forzado a {$config['max-range']}NM");
                 $config['force'] = true; // forzar alcance implica ignorar caché y forzar recálculo
-                logger(" I> Modo *forzado* activado");
+                logger(NivelLog::Detalle, "Modo *forzado* activado");
                 break;
             case 'steps':
             case 's':
@@ -442,27 +477,27 @@ function programaPrincipal(array $config)
             case '1':
             case 'monoradar':
                 $config['mode']['monoradar'] = true;
-                logger(" I> Modo *monoradar* activado");
+                logger(NivelLog::Detalle, "Modo *monoradar* activado");
                 break;
             case '2':
             case 'multiradar':
                 $config['mode']['multiradar'] = true;
-                logger(" I> Modo *multiradar* activado");
+                logger(NivelLog::Detalle, "Modo *multiradar* activado");
                 break;
             case 'u':
             case 'unica':
                 $config['mode']['multiradar_unica'] = true;
-                logger(" I> Modo *multiradar con cobertura única* activado");
+                logger(NivelLog::Detalle, "Modo *multiradar con cobertura única* activado");
                 break;
             case 'f':
             case 'force':
                 $config['force'] = true;
-                logger(" I> Modo *forzado* activado");
+                logger(NivelLog::Detalle, "Modo *forzado* activado");
                 break;
             case 'z':
             case 'disable-kmz':
                 $config['disable-kmz'] = true;
-                logger(" I> Generación KMZ desactivada");
+                logger(NivelLog::Detalle, "Generación KMZ desactivada");
                 break;
             case 'j':
             case 'jobs':
@@ -471,22 +506,22 @@ function programaPrincipal(array $config)
                 } elseif (is_string($value) && ctype_digit($value) && (int) $value >= 1) {
                     $config['jobs'] = (int) $value;
                 } else {
-                    logger(" E> -j necesita un número de procesos (1 o más) o auto");
+                    logger(NivelLog::Error, "-j necesita un número de procesos (1 o más) o auto");
                     exit(-1);
                 }
                 break;
             case 'O':
             case 'output-dir':
                 if (!is_string($value) || "" === trim($value)) {
-                    logger(" E> -O necesita un único directorio de salida");
+                    logger(NivelLog::Error, "-O necesita un único directorio de salida");
                     exit(-1);
                 }
                 if (file_exists($value) && !is_dir($value)) {
-                    logger(" E> La salida >{$value}< existe y no es un directorio");
+                    logger(NivelLog::Error, "La salida >{$value}< existe y no es un directorio");
                     exit(-1);
                 }
                 $config['path'] = rutasSalida($config['path'], $value);
-                logger(" I> Directorio de salida >{$config['path']['resultados']}<");
+                logger(NivelLog::Detalle, "Directorio de salida >{$config['path']['resultados']}<");
                 break;
             case 'min-altitude':
                 if (false === $value) { // --min-altitude sin valor
@@ -494,26 +529,26 @@ function programaPrincipal(array $config)
                 } elseif (is_string($value) && ctype_digit($value) && (int) $value >= 1) {
                     $config['altitud-minima'] = (int) $value;
                 } else {
-                    logger(" E> --min-altitude admite un número de radares (1 o más): --min-altitude=2");
+                    logger(NivelLog::Error, "--min-altitude admite un número de radares (1 o más): --min-altitude=2");
                     exit(-1);
                 }
                 break;
             case 'palette':
                 if (!is_string($value) || !in_array(strtolower($value), BERTA_ALTMIN_PALETAS, true)) {
-                    logger(" E> --palette admite: " . implode(", ", BERTA_ALTMIN_PALETAS));
+                    logger(NivelLog::Error, "--palette admite: " . implode(", ", BERTA_ALTMIN_PALETAS));
                     exit(-1);
                 }
                 $config['paleta'] = strtolower($value);
                 break;
             case 'trabajador': // interna: este proceso es el k de N lanzados por -j
                 if (!is_string($value) || !preg_match('#^\d+/\d+$#', $value)) {
-                    logger(" E> --trabajador necesita k/N");
+                    logger(NivelLog::Error, "--trabajador necesita k/N");
                     exit(-1);
                 }
                 $config['trabajador'] = $value;
                 break;
             default:
-                logger(" E> Parámetro no esperado: $key");
+                logger(NivelLog::Error, "Parámetro no esperado: $key");
                 exit(-1);
         }
     }
@@ -522,70 +557,71 @@ function programaPrincipal(array $config)
     if ($config['agl']) {
         // -s en pies AGL: sin él se calcularían 400 niveles de 1 a 400 pies (el valor por defecto de los FL)
         if (!isset($options['s']) && !isset($options['steps'])) {
-            logger(" E> --agl necesita -s con alturas en pies sobre el terreno: -s 500 o -s 100,3000,100");
+            logger(NivelLog::Error, "--agl necesita -s con alturas en pies sobre el terreno: -s 500 o -s 100,3000,100");
             exit(-1);
         }
         if ($config['fl']['min'] < 0) {
-            logger(" E> Con --agl, -s son pies sobre el terreno y no pueden ser negativos");
+            logger(NivelLog::Error, "Con --agl, -s son pies sobre el terreno y no pueden ser negativos");
             exit(-1);
         }
         if ($config['geopotencial']) {
-            logger(" E> --agl y --geopotential no se pueden usar juntos: --geopotential cambia la altitud de los FL y con --agl los niveles son alturas sobre el terreno");
+            logger(NivelLog::Error, "--agl y --geopotential no se pueden usar juntos: --geopotential cambia la altitud de los FL y con --agl los niveles son alturas sobre el terreno");
             exit(-1);
         }
         if ($config['altitud-minima'] >= 1) {
-            logger(" E> --min-altitude no está disponible todavía con --agl");
+            logger(NivelLog::Error, "--min-altitude no está disponible todavía con --agl");
             exit(-1);
         }
         if (null === $config['dted']) {
-            logger(" E> --agl necesita el DTED de PREDICT: --dted /ruta o la variable de entorno BERTA_DTED");
+            logger(NivelLog::Error, "--agl necesita el DTED de PREDICT: --dted /ruta o la variable de entorno BERTA_DTED");
             exit(-1);
         }
         try {
             dtedAGL($config['dted']);
         } catch (\InvalidArgumentException $e) {
-            logger(" E> No se puede usar el DTED de >{$config['dted']}<: " . $e->getMessage());
+            logger(NivelLog::Error, "No se puede usar el DTED de >{$config['dted']}<: " . $e->getMessage());
             exit(-1);
         }
-        logger(" I> DTED de >{$config['dted']}<: " . implode(", ", dted_directorios($config['dted'])));
+        logger(NivelLog::Detalle, "DTED de >{$config['dted']}<: " . implode(", ", dted_directorios($config['dted'])));
     }
     usarNivelesAGL($config['agl']); // ídem: nombres de nivel, altura de los vértices y altitudeMode del KML
 
     if (!class_exists('ZipArchive')) {
-        logger(" I> La clase ZipArchive no está instalda, generación de KMZ desactivada");
+        logger(NivelLog::Aviso, "La clase ZipArchive no está instalada, generación de KMZ desactivada");
         $config['disable-kmz'] = true;
     }
     // la leyenda de colores es una imagen que el KML cita: sólo se genera dentro del KMZ, porque junto a un KML
     // suelto puede no viajar con él y el KML apuntaría a un fichero que no existe
     if ($config['disable-kmz'] && $config['mode']['multiradar'] && !$config['mode']['multiradar_unica']) {
-        logger(" I> Sin KMZ (-z o sin ZipArchive) no se genera la leyenda de colores");
+        logger(NivelLog::Detalle, "Sin KMZ (-z o sin ZipArchive) no se genera la leyenda de colores");
     }
     $timer = microtime(true);
-    logger(" D> Leyendo información de radares de >" . $config['radar-data'] . "<");
+    logger(NivelLog::Depuracion, "Leyendo información de radares de >" . $config['radar-data'] . "<");
     $infoCoral = getRadars($config['radar-data'], $parse_all = true);
-    logger(" V> Información de radares procesada (" . round(microtime(true) - $timer, 3) . "s)");
+    logger(NivelLog::Detalle, "Información de radares procesada (" . round(microtime(true) - $timer, 3) . "s)");
     if ($config['mode']['list']) {
-        logger(" V> Listado de radares configurados:");
+        logger(NivelLog::Detalle, "Listado de radares configurados:");
         print implode(" ", array_keys($infoCoral)) . PHP_EOL;
         exit(0);
     }
 
-    logger(" I> Pasos configurados (min,max,paso): ({$config['fl']['min']},{$config['fl']['max']},{$config['fl']['step']})" .
+    // en un proceso de -j son sus niveles, no los pedidos: sólo con -v
+    logger(null === $config['trabajador'] ? NivelLog::Info : NivelLog::Detalle, "Pasos configurados (min,max,paso): ({$config['fl']['min']},{$config['fl']['max']},{$config['fl']['step']})" .
         ($config['agl'] ? " pies AGL" : " FL"));
     // comprobamos que todos los sensores solicitados existen
     if (0 == count($config['sensores'])) {
-        logger(" E> No se han solicitado sensores para el estudio");
+        logger(NivelLog::Error, "No se han solicitado sensores para el estudio");
         exit(-1);
     }
     foreach ($config['sensores'] as $sensor) {
         if (!isset($infoCoral[$sensor])) {
-            logger(" E> El sensor $sensor no está configurado en la bbdd del SASS-C");
+            logger(NivelLog::Error, "El sensor $sensor no está configurado en la bbdd del SASS-C");
             exit(-1);
         }
     }
 
     if (!file_exists($config['path']['cache']) && !is_dir($config['path']['cache'])) {
-        logger(" I> Creando carpeta de caché >" . $config['path']['cache'] . "<");
+        logger(NivelLog::Detalle, "Creando carpeta de caché >" . $config['path']['cache'] . "<");
         @mkdir($config['path']['cache'], 0755, true);
     }
 
@@ -601,11 +637,11 @@ function programaPrincipal(array $config)
     // altitud mínima: necesita un barrido y empieza sin restos de una ejecución anterior. Sólo lo decide el proceso
     // principal: con -j cada proceso puede tener un único nivel y sólo guarda las coberturas de los suyos.
     if (null === $config['trabajador'] && isset($options['palette']) && $config['altitud-minima'] < 1) {
-        logger(" N> --palette sólo afecta al mapa de altitud mínima (--min-altitude), se ignora");
+        logger(NivelLog::Aviso, "--palette sólo afecta al mapa de altitud mínima (--min-altitude), se ignora");
     }
     if (null === $config['trabajador'] && $config['altitud-minima'] >= 1) {
         if ($niveles < 2) {
-            logger(" N> --min-altitude necesita un barrido de 2 niveles o más (-s min,max,paso), no se genera");
+            logger(NivelLog::Aviso, "--min-altitude necesita un barrido de 2 niveles o más (-s min,max,paso), no se genera");
             $config['altitud-minima'] = 0;
         } else {
             altitudMinimaLimpiar(altitudMinimaMapas($config, $directorioMulti));
@@ -619,6 +655,7 @@ function programaPrincipal(array $config)
         $codigo = ejecutarEnParalelo($config, $_SERVER['SCRIPT_FILENAME'] ?? __FILE__, $procesos);
         if (0 === $codigo) {
             altitudMinimaGenerar($config, $directorioMulti); // la acumulación por niveles es secuencial: aquí, al final
+            resumenSalida($config, $directorioMulti);
         }
         exit(0 === $codigo ? 0 : -1);
     }
@@ -631,9 +668,11 @@ function programaPrincipal(array $config)
         }
         $nivelAnterior = $fl;
         $nivelVuelo = codigoNivel($fl); // "005" o, con --agl, "AGL00500ft": directorios y fichero multiradar
-        logger(" V> Generando nivel " . KML_formato_nivel($fl));
+        logger(NivelLog::Detalle, "Generando nivel " . KML_formato_nivel($fl));
+        $progreso->trabajando($fl);
         foreach ($config['sensores'] as $sensor) {
-            logger(" V> Generando sensor {$sensor}");
+            logger(NivelLog::Detalle, "Generando sensor {$sensor}");
+            $progreso->trabajando($fl, $sensor);
             $coberturas[$sensor]['polygons'] = false;
             // un fichero por sensor, nivel, cálculo del cono y convención de altura: con y sin -c o --geopotential
             // conviven sin pisarse (M2)
@@ -642,43 +681,43 @@ function programaPrincipal(array $config)
             // la caché guarda la firma de los datos con los que se calculó (.rdb, .scr, cono, versión);
             // si no coincide con la actual, se recalcula y se sobrescribe (M3)
             $firma = firmaCacheMono($infoCoral[$sensor], $config['cone'], $config['geopotencial'], $config['agl'] ? $config['dted'] : null);
-            logger(" D> Evaluando si leer de la caché {$cache_file}");
+            logger(NivelLog::Depuracion, "Evaluando si leer de la caché {$cache_file}");
             if (false === $config['force']) {
                 if (file_exists($cache_file)) {
                     $cache = json_decode((string) file_get_contents($cache_file), $assoc = true);
                     if (is_array($cache) && ($cache['firma'] ?? null) === $firma && array_key_exists('poligonos', $cache)) {
                         $coberturas[$sensor]['polygons'] = $cache['poligonos'];
-                        logger(" V> Leyendo caché del fichero >{$cache_file}<");
+                        logger(NivelLog::Detalle, "Leyendo caché del fichero >{$cache_file}<");
                         if (false === $coberturas[$sensor]['polygons']) {
-                            logger(" D> La caché no contenía datos, no hay cobertura en " . textoNivel($fl) . " para {$sensor}");
+                            logger(NivelLog::Depuracion, "La caché no contenía datos, no hay cobertura en " . textoNivel($fl) . " para {$sensor}");
                             continue;
                         }
                     } else {
-                        logger(" V> La caché >{$cache_file}< no corresponde a los datos actuales (.rdb, .scr, cono o versión), se recalcula");
+                        logger(NivelLog::Detalle, "La caché >{$cache_file}< no corresponde a los datos actuales (.rdb, .scr, cono o versión), se recalcula");
                     }
                 } else {
-                    logger(" V> No había datos en la caché {$cache_file}");
+                    logger(NivelLog::Detalle, "No había datos en la caché {$cache_file}");
                 }
             } else {
-                logger(" I> Modo forzado, Ignorando caché");
+                logger(NivelLog::Detalle, "Modo forzado, ignorando caché");
             }
 
             // como no había nada en la caché, hay que calcularlo todo
             if (false === $coberturas[$sensor]['polygons']) {
                 $timer = microtime(true);
-                logger(" D> Leyendo información del terreno de {$sensor}");
+                logger(NivelLog::Depuracion, "Leyendo información del terreno de {$sensor}");
                 // ¿tenemos datos del terreno cargados? vamos a cargarlos una sola vez
                 if (!isset($coberturas[$sensor]['terreno'])) {
                     $coberturas[$sensor]['terreno'] = cargarDatosTerreno($infoCoral[$sensor], $config['max-range']); /*  !== -1 ? $config['max-range'] : $infoCoral[$sensor]['secondaryMaximumRange']); */
                     if ((false !== strpos($sensor, "-psr")) && (-1 == $config['max-range'])) {
-                        logger(" V> Detectado PSR, ajustando alcance");
+                        logger(NivelLog::Detalle, "Detectado PSR, ajustando alcance");
                         // el alcance se guarda en NM, igual que en cargarDatosTerreno()
                         $coberturas[$sensor]['terreno']['range'] = (float) $infoCoral[$sensor]['primaryMaximumRange'];
                         $coberturas[$sensor]['terreno']['screening']['range'] = $coberturas[$sensor]['terreno']['range'];
-                        logger(" I>  El alcance definido para el PSR es de " . $coberturas[$sensor]['terreno']['range'] .
+                        logger(NivelLog::Detalle, "El alcance definido para el PSR es de " . $coberturas[$sensor]['terreno']['range'] .
                             "NM / " . ($coberturas[$sensor]['terreno']['range'] * BERTA_MILLA_NAUTICA_EN_METROS) . "m");
                     }
-                    logger(" V> Información del terreno procesada (" . round(microtime(true) - $timer, 3) . "s)");
+                    logger(NivelLog::Detalle, "Información del terreno procesada (" . round(microtime(true) - $timer, 3) . "s)");
                 }
 
                 $coberturas[$sensor]['polygons'] = $config['agl']
@@ -686,16 +725,16 @@ function programaPrincipal(array $config)
                     : calculosFL($coberturas[$sensor]['terreno'], $fl, $nivelVuelo, $config['cone']);
 
                 if (-1 == $config['max-range']) {
-                    logger(" V> Guardando caché para el sensor >{$sensor}< en >{$cache_file}<");
+                    logger(NivelLog::Detalle, "Guardando caché para el sensor >{$sensor}< en >{$cache_file}<");
                     crearCarpetaResultados($config['path']['cache'] . $sensor);
                     if (!escribirAtomico($cache_file, (string) json_encode(array('firma' => $firma, 'poligonos' => $coberturas[$sensor]['polygons'])))) {
-                        logger(" N> No se pudo guardar la caché >{$cache_file}<, se recalculará la próxima vez");
+                        logger(NivelLog::Aviso, "No se pudo guardar la caché >{$cache_file}<, se recalculará la próxima vez");
                     }
                 }
                 // contornos es false cuando no existe contorno. Eso sucede cuando hemos pedido un
                 // nivel de vuelo que está muy bajo.
                 if (false === $coberturas[$sensor]['polygons']) {
-                    logger(" N> No se han generado contornos para el sensor >{$sensor}<");
+                    logger(NivelLog::Aviso, "No se han generado contornos para el sensor >{$sensor}<");
                     continue;
                 }
                 // guardar el cálculo en la cache, siempre que no hayamos forzado el alcance
@@ -705,7 +744,7 @@ function programaPrincipal(array $config)
             // Un nivel sin cobertura no genera KML, esté por encima o por debajo del radar. Cubre también
             // cachés antiguas con [] o [[]] y una caché ilegible (json_decode devuelve null).
             if (!tieneCobertura($coberturas[$sensor]['polygons'])) {
-                logger(" N> Sin cobertura para el sensor >{$sensor}< en " . textoNivel($fl) . ", no se genera KML");
+                logger(NivelLog::Aviso, "Sin cobertura para el sensor >{$sensor}< en " . textoNivel($fl) . ", no se genera KML");
                 $coberturas[$sensor]['polygons'] = false;
                 continue;
             }
@@ -745,7 +784,7 @@ function programaPrincipal(array $config)
                         poligonoDeAnillos($coberturas[$sensor]['polygons']));
                 }
             }
-            logger(" D> " . "Info memory_usage(" . convertBytes(memory_get_usage(false)) . ") " .
+            logger(NivelLog::Depuracion, "Info memory_usage(" . convertBytes(memory_get_usage(false)) . ") " .
                 "Memory_peak_usage(" . convertBytes(memory_get_peak_usage(false)) . ")");
         }
         if ((isset($config['mode']['multiradar']) && $config['mode']['multiradar'] === true) ||
@@ -776,14 +815,14 @@ function programaPrincipal(array $config)
                     $fl, $coberturaAlMenos);
             }
             if ( false === $kml_multi) {
-                logger(" N> No se han generado contornos para el nivel >" . textoNivel($fl) . "<");
+                logger(NivelLog::Aviso, "No se han generado contornos para el nivel >" . textoNivel($fl) . "<");
                 continue;
             }
 
             // si se ha pedido la monoradar, incluirla en el kml final
             $kml_mono = "";
             if ( isset($config['mode']['monoradar']) && $config['mode']['monoradar'] ) {
-                logger(" V> Se pidió cobertura monoradar, añadiéndola al KML global");
+                logger(NivelLog::Detalle, "Se pidió cobertura monoradar, añadiéndola al KML global");
                 // $coberturas[$sensor]['kml'] = KML_normalized2KML($coberturas[$sensor]['normalized'], 'mono', [$sensor], $fl);
                 ksort($coberturas);
                 foreach ($coberturas as $sensor => $datos) {
@@ -831,7 +870,28 @@ function programaPrincipal(array $config)
         altitudMinimaGenerar($config, $directorioMulti);
     }
     $progreso->resumen();
+    if (null === $config['trabajador']) {
+        resumenSalida($config, $directorioMulti);
+    }
     exit(0);
+}
+
+/**
+ * Dónde quedan los resultados de la ejecución, como última línea (NivelLog::Salida, sin fecha). Sólo en el proceso
+ * principal: con -j, los procesos no la escriben.
+ */
+function resumenSalida(array $config, ?string $directorioMulti): void
+{
+    $partes = array();
+    if (!empty($config['mode']['monoradar'])) {
+        $partes[] = "monoradar en {$config['path']['resultados_mono']}";
+    }
+    if (null !== $directorioMulti) {
+        $partes[] = "multiradar en {$directorioMulti}";
+    }
+    if ($partes) {
+        logger(NivelLog::Salida, "Resultados: " . implode("; ", $partes));
+    }
 }
 
 function calculosFL(array $radar, float $fl, string $nivelVuelo, bool $calculoCono = false)
@@ -839,24 +899,24 @@ function calculosFL(array $radar, float $fl, string $nivelVuelo, bool $calculoCo
 
     $hA = $radar['screening']['towerHeight'] + $radar['screening']['terrainHeight'];
     $flm = alturaNivelMetros($fl); // fl en metros (geopotencial con --geopotential)
-    logger(" D> Altitud del radar: " . round($hA) . "m Altitud de vuelo: " . round($flm) . "m / FL" . $nivelVuelo);
+    logger(NivelLog::Depuracion, "Altitud del radar: " . round($hA) . "m Altitud de vuelo: " . round($flm) . "m / FL" . $nivelVuelo);
     // DISTINCIÓN DE CASOS 
     if ($flm >= $hA) { // CASO A (nivel de vuelo por encima de la posición del radar)
         // inicio para calculo por encima con método vectorial
         // se devuelve para cada azimut, la distancia más lejana
-        logger(" D> calculosFLencimaRadar2");
+        logger(NivelLog::Depuracion, "calculosFLencimaRadar2");
         $polygons = calculosFLencimaRadar2($radar, $flm);
         // sin ningún anillo de al menos 3 puntos no hay cobertura (p. ej. alcance que no llega al nivel):
         // se devuelve false antes de restar el cono
         if (!tieneCobertura($polygons)) {
-            logger(" I> No existe cobertura para el sensor {$radar['radar']} a FL{$nivelVuelo}");
+            logger(NivelLog::Detalle, "No existe cobertura para el sensor {$radar['radar']} a FL{$nivelVuelo}");
             return false;
         }
 
         if ($calculoCono) {
             $radioConom = ($flm - $hA) * tan(deg2rad($radar['coneOfSilence']));
             $radioCono = $radioConom / BERTA_MILLA_NAUTICA_EN_METROS; // convertimos metros en millas
-            logger(" N> Radio del Cono: " . round($radioCono, 2) . "NM / " . round($radioConom, 2) . "m");
+            logger(NivelLog::Detalle, "Radio del cono: " . round($radioCono, 2) . "NM / " . round($radioConom, 2) . "m");
 
             $polygonCono = calculaCoordenadasCono($radar, $radioCono);
             $mr_polygon_exterior = MR\Polygon::create()->fillFromArray($polygons);
@@ -868,17 +928,17 @@ function calculosFL(array $radar, float $fl, string $nivelVuelo, bool $calculoCo
     } else { // CASO B (nivel de vuelo por debajo de la posición del radar)
 
         if ($calculoCono) {
-            logger(" I> No se calcula cono para niveles de vuelo por debajo de la ubicación del radar");
+            logger(NivelLog::Detalle, "No se calcula cono para niveles de vuelo por debajo de la ubicación del radar");
         }
 
-        logger(" D> calculosFLdebajoRadar2");
+        logger(NivelLog::Depuracion, "calculosFLdebajoRadar2");
         $polygons = calculosFLdebajoRadar2($radar, $flm);
     }
 
     // Igual por encima que por debajo del radar: sin anillos con área no hay cobertura y se devuelve
     // false (también si el cono lo ha eliminado todo). Un nivel sin cobertura no genera KML.
     if (!tieneCobertura($polygons)) {
-        logger(" I> No existe cobertura para el sensor {$radar['radar']} a FL{$nivelVuelo}");
+        logger(NivelLog::Detalle, "No existe cobertura para el sensor {$radar['radar']} a FL{$nivelVuelo}");
         return false;
     }
 

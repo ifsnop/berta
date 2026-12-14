@@ -57,13 +57,13 @@ function calculaAnguloMaximaCobertura(array $radar, float $flm, float $Rk): floa
     $anguloMaxCob = acos(max(-1.0, min(1.0, $cosAngulo)));
     // Se llama una vez por acimut y nivel: sólo con BERTA_DEBUG_ANGULO_MAXIMO, para no inundar el registro
     if (BERTA_DEBUG_ANGULO_MAXIMO) {
-        logger(" D> " . __FUNCTION__ . ": Rk = {$Rk}");
-        logger(" D> " . __FUNCTION__ . ": flm = {$flm}");
-        logger(" D> " . __FUNCTION__ . ": earthToRadar = {$earthToRadar}");
-        logger(" D> " . __FUNCTION__ . ": earthToFl = {$earthToFl}");
-        logger(" D> " . __FUNCTION__ . ": radar['range'] = {$radar['range']}");
-        logger(" D> " . __FUNCTION__ . ": radar['screening']['range'] = {$radar['screening']['range']}");
-        logger(" D> " . __FUNCTION__ . ": anguloMaxCob = {$anguloMaxCob}");
+        logger(NivelLog::Depuracion, __FUNCTION__ . ": Rk = {$Rk}");
+        logger(NivelLog::Depuracion, __FUNCTION__ . ": flm = {$flm}");
+        logger(NivelLog::Depuracion, __FUNCTION__ . ": earthToRadar = {$earthToRadar}");
+        logger(NivelLog::Depuracion, __FUNCTION__ . ": earthToFl = {$earthToFl}");
+        logger(NivelLog::Depuracion, __FUNCTION__ . ": radar['range'] = {$radar['range']}");
+        logger(NivelLog::Depuracion, __FUNCTION__ . ": radar['screening']['range'] = {$radar['screening']['range']}");
+        logger(NivelLog::Depuracion, __FUNCTION__ . ": anguloMaxCob = {$anguloMaxCob}");
     }
     return $anguloMaxCob;
 }
@@ -136,7 +136,7 @@ function calculosFLencimaRadar2(array $radar, float $flm): array
 
     foreach ($cruces as $lista) {
         if (1 != count($lista)) {
-            logger(" D> Acimuts con varios cruces por encima del radar, se usa la construcción por intervalos");
+            logger(NivelLog::Depuracion, "Acimuts con varios cruces por encima del radar, se usa la construcción por intervalos");
             return poligonos_desde_intervalos($radar, intervalos_desde_cruces($cruces, true));
         }
     }
@@ -307,7 +307,7 @@ function calcula_cruces(array &$radar, float $flm): array
                 // pasa con un alcance mal escrito (-m o el .rdb) y un screening sin el muro de PREDICT. No se cierra
                 // con muro (la cobertura acaba en el último nodo), igual que KITE Local.
                 if (!$avisoMuro) {
-                    logger(" E> Alcance de {$radar['range']}NM imposible para cerrar el perfil con muro (ángulo central"
+                    logger(NivelLog::Error, "Alcance de {$radar['range']}NM imposible para cerrar el perfil con muro (ángulo central"
                         . " máximo " . round(rad2deg($alpha_max), 1) . "° ≥ 90°, acimut {$azimut}): se omite el muro."
                         . " Revise el alcance (-m o el .rdb)");
                     $avisoMuro = true; // una vez por nivel, no por acimut
@@ -471,7 +471,7 @@ function poligonos_desde_intervalos(array $radar, array $intervalos): array
                 $anillo[] = $actual;
                 $opciones = $salidas[$actual] ?? array();
                 if (empty($opciones)) {
-                    logger(" E> Contorno abierto en poligonos_desde_intervalos (vértice {$actual})");
+                    logger(NivelLog::Error, "Contorno abierto en poligonos_desde_intervalos (vértice {$actual})");
                     break;
                 }
                 $elegida = array_key_first($opciones);

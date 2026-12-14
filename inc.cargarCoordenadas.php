@@ -18,7 +18,7 @@ function getRadars($eval_dir, $parse_all = false) {
     $radars = array();
 
     if ( !file_exists($eval_dir) ) {
-        logger(" E> El path >$eval_dir< no existe"); exit(-1);
+        logger(NivelLog::Error, "El path >$eval_dir< no existe"); exit(-1);
     }
 
     if ( false === $parse_all) { // código muerto, lo normal es recorrer todos los radares definidos y no sólo los de la grabación
@@ -78,16 +78,16 @@ function parseRBKFile(string $radar_rbk_file, string $name, string $sassc_id = "
 {
 
 	if (false === ($radar_rbk_contents = file_get_contents($radar_rbk_file))) {
-		logger(" E> No se puede acceder al contenido de >{$radar_rbk_file}<");
+		logger(NivelLog::Error, "No se puede acceder al contenido de >{$radar_rbk_file}<");
 		exit(-1);
 	}
 	clearstatcache();
 	if (false === ($fechaUltimaModificacion = filemtime($radar_rbk_file))) {
-		logger(" E> No se pudo obtener fecha de última modificación de >{$radar_rbk_file}<");
+		logger(NivelLog::Error, "No se pudo obtener fecha de última modificación de >{$radar_rbk_file}<");
 		exit(-1);
 	};
 
-	logger(" D> Última modificación de >" . basename($radar_rbk_file) . "< el " .
+	logger(NivelLog::Depuracion, "Última modificación de >" . basename($radar_rbk_file) . "< el " .
 		date("Y/m/d H:i:s", $fechaUltimaModificacion));
 
     $lat = $lon = ""; $radarGroundAltitude = 0; $values = array(); $radar = array();
@@ -155,7 +155,7 @@ function parseRBKFile(string $radar_rbk_file, string $name, string $sassc_id = "
             $radar[$name . "-psr"]['radar'] = $radar[$name . "-psr"]['radar'] . "-psr";
 	}
     } else {
-        logger(" I> El radar {$name} no tiene coordenadas definidas, se ignora");
+        logger(NivelLog::Detalle, "El radar {$name} no tiene coordenadas definidas, se ignora");
     }
     return $radar;
 }

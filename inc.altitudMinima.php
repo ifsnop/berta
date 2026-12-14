@@ -104,7 +104,7 @@ function altitudMinimaGuardarNivel(string $trabajo, string $prefijo, int $fl, ?M
     crearCarpetaResultados($trabajo);
     $fichero = $trabajo . $prefijo . "FL" . str_pad((string) $fl, 3, "0", STR_PAD_LEFT) . ".ser";
     if (!escribirAtomico($fichero, serialize($cobertura))) {
-        logger(" E> No se pudo guardar >{$fichero}< para el mapa de altitud mínima");
+        logger(NivelLog::Error, "No se pudo guardar >{$fichero}< para el mapa de altitud mínima");
         exit(-1);
     }
 }
@@ -224,7 +224,7 @@ function altitudMinimaMapa(array $config, array $mapa): void
         }
     }
     if (!$bandas) {
-        logger(" N> Altitud mínima {$mapa['radares']}: ningún nivel del barrido tiene cobertura, no se genera mapa");
+        logger(NivelLog::Aviso, "Altitud mínima {$mapa['radares']}: ningún nivel del barrido tiene cobertura, no se genera mapa");
         return;
     }
 
@@ -284,6 +284,6 @@ function altitudMinimaMapa(array $config, array $mapa): void
     // los estilos van antes que los elementos (el ScreenOverlay y la carpeta), como pide el esquema KML
     $kml = KML_generate_full_kml($estilos . $leyenda . KML_create_folder("Altitud mínima de cobertura", $placemarks), $nombre, $descripcion);
     KML_write($mapa['destino'], "", $kml, $config['disable-kmz'], $adjuntos);
-    logger(" I> Altitud mínima {$mapa['radares']}: " . count($bandas) . " bandas, " . sprintf('%.1f', $total) . " km², " .
+    logger(NivelLog::Salida, "Altitud mínima {$mapa['radares']}: " . count($bandas) . " bandas, " . sprintf('%.1f', $total) . " km², " .
         sprintf('%.2f', microtime(true) - $timer) . " s");
 }

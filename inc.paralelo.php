@@ -19,6 +19,11 @@ declare(strict_types=1);
 
 /** Marca que un proceso de -j escribe por stdout al terminar un nivel, seguida del nivel de vuelo. */
 const BERTA_MARCA_NIVEL_TERMINADO = "BERTA-NIVEL-TERMINADO";
+/**
+ * Marca que un proceso de -j escribe por stdout al empezar un nivel ("<marca> <fl>") o un sensor
+ * ("<marca> <fl> <sensor>"): el coordinador la usa en el aviso de espera, sea cual sea la verbosidad del log.
+ */
+const BERTA_MARCA_TRABAJANDO = "BERTA-TRABAJANDO";
 /** Memoria aproximada de un proceso por cada radar (multiradar con 10 radares: unos 560 MB), para -j auto. */
 const BERTA_MEMORIA_POR_RADAR = 60 * 1024 * 1024;
 /** Con --agl, además: el perfil de terreno de cada radar (unos 300 MB con 720 acimuts y 250 NM)... */
@@ -59,13 +64,13 @@ function relanzarConJit(): void
     }
     if ('1' === getenv('BERTA_JIT_RELANZADO')) {
         // ya se relanzó una vez y sigue sin JIT (PHP sin soporte JIT): no insistir
-        logger(" N> No se pudo activar el JIT de PHP, se calcula sin él");
+        logger(NivelLog::Aviso, "No se pudo activar el JIT de PHP, se calcula sin él");
         return;
     }
     putenv('BERTA_JIT_RELANZADO=1');
     @pcntl_exec(PHP_BINARY, array_merge(BERTA_OPCIONES_JIT, $_SERVER['argv'] ?? array()));
     // pcntl_exec sólo vuelve si falla: se sigue sin JIT
-    logger(" N> No se pudo relanzar PHP con el JIT, se calcula sin él");
+    logger(NivelLog::Aviso, "No se pudo relanzar PHP con el JIT, se calcula sin él");
 }
 
 /** Número de niveles de vuelo de un barrido min,max,paso. */
@@ -129,7 +134,7 @@ function trabajadoresAuto(int $radares, int $niveles, bool $agl = false): int
         $detalle .= ", " . sprintf('%.1f', $libre / 1024 ** 3) . " GB de memoria libre, ~" .
             round($porProceso / 1024 ** 2) . " MB por proceso";
     }
-    logger(" I> -j auto: {$n} procesos ({$detalle})");
+    logger(NivelLog::Info, "-j auto: {$n} procesos ({$detalle})");
     return $n;
 }
 
@@ -148,6 +153,9 @@ function argumentosTrabajador(array $config, int $min, int $max, int $paso, int 
     if ($config['disable-kmz']) $args[] = '-z';
     array_push($args, '-O', $config['path']['resultados']);
     if ($config['altitud-minima'] >= 1) $args[] = "--min-altitude={$config['altitud-minima']}";
+    // la misma verbosidad del log: cada proceso filtra sus mensajes y el coordinador los reenvía tal cual
+    $verbosidad = array(BERTA_LOG_SILENCIOSO => '-q', BERTA_LOG_DETALLE => '-v', BERTA_LOG_DEPURACION => '-vv');
+    if (isset($verbosidad[nivelLog()])) $args[] = $verbosidad[nivelLog()];
     $args[] = "--trabajador={$k}/{$n}";
     return $args;
 }
@@ -176,6 +184,15 @@ final class ProgresoNiveles
         $this->inicio = microtime(true);
     }
 
+    /** En un proceso de -j, avisa al coordinador del nivel (y sensor) que empieza a calcular. */
+    public function trabajando(int $fl, ?string $sensor = null): void
+    {
+        if (null !== $this->trabajador) {
+            @fwrite(STDOUT, BERTA_MARCA_TRABAJANDO . " {$fl}" . (null === $sensor ? "" : " {$sensor}") . PHP_EOL);
+            @fflush(STDOUT);
+        }
+    }
+
     public function terminado(int $fl): void
     {
         if (null !== $this->trabajador) {
@@ -194,7 +211,7 @@ final class ProgresoNiveles
         $transcurrido = $ahora - $this->inicio;
         $quedan = $this->total - $this->hechos;
         $resto = ($quedan > 0) ? ", quedan ~" . formatoDuracion($transcurrido / $this->hechos * $quedan) : "";
-        logger(" I> Progreso: {$this->hechos}/{$this->total} niveles (último " . textoNivel($fl) .
+        logger(NivelLog::Info, "Progreso: {$this->hechos}/{$this->total} niveles (último " . textoNivel($fl) .
             "), " . formatoDuracion($transcurrido) . $resto);
     }
 
@@ -210,7 +227,7 @@ final class ProgresoNiveles
         }
         $t = microtime(true) - $this->inicio;
         $media = ($this->hechos > 0) ? ", " . formatoDuracion($t / $this->hechos) . " por nivel de media" : "";
-        logger(" I> Fin: {$this->hechos} de {$this->total} niveles en " . formatoDuracion($t) . $media .
+        logger(NivelLog::Info, "Fin: {$this->hechos} de {$this->total} niveles en " . formatoDuracion($t) . $media .
             " (" . $this->procesos . " proceso" . (1 == $this->procesos ? "" : "s") . ")");
     }
 }
@@ -224,7 +241,7 @@ function ejecutarEnParalelo(array $config, string $script, int $n): int
 {
     $fl = $config['fl'];
     $total = numeroNiveles($fl);
-    logger(" I> Calculando {$total} niveles en {$n} procesos (-j {$n})");
+    logger(NivelLog::Info, "Calculando {$total} niveles en {$n} procesos (-j {$n})");
     $progreso = new ProgresoNiveles($total, $n);
 
     $procesos = array();
@@ -234,7 +251,7 @@ function ejecutarEnParalelo(array $config, string $script, int $n): int
         $cmd = array_merge(array(PHP_BINARY), jitActivo() ? BERTA_OPCIONES_JIT : array(), array($script), argumentosTrabajador($config, $min, $fl['max'], $n * $fl['step'], $k, $n));
         $proc = proc_open($cmd, array(1 => array('pipe', 'w'), 2 => array('pipe', 'w')), $pipes);
         if (!is_resource($proc)) {
-            logger(" E> No se pudo lanzar el proceso {$k}/{$n}");
+            logger(NivelLog::Error, "No se pudo lanzar el proceso {$k}/{$n}");
             foreach ($procesos as $p) proc_terminate($p['proc']);
             return -1;
         }
@@ -247,7 +264,7 @@ function ejecutarEnParalelo(array $config, string $script, int $n): int
         $procesos[$k] = array('proc' => $proc, 'pipes' => array(1 => $pipes[1], 2 => $pipes[2]),
             'buffer' => array(1 => '', 2 => ''), 'niveles' => $niveles, 'terminados' => array(), 'codigo' => null,
             'ultimo' => '', 'ultimoCuando' => microtime(true), 'nivel' => null, 'sensor' => null);
-        logger(" V> Proceso {$k}/{$n}: " . count($niveles) . " niveles (" . implode(' ', array_slice($cmd, array_search($script, $cmd, true) + 1)) . ")");
+        logger(NivelLog::Detalle, "Proceso {$k}/{$n}: " . count($niveles) . " niveles (" . implode(' ', array_slice($cmd, array_search($script, $cmd, true) + 1)) . ")");
     }
 
     // si matan al coordinador (kill, cierre de la sesión), para también a los procesos: sin esto seguirían
@@ -258,7 +275,7 @@ function ejecutarEnParalelo(array $config, string $script, int $n): int
             foreach ($procesos as $p) {
                 if (null === $p['codigo']) proc_terminate($p['proc']);
             }
-            logger(" E> Interrumpido (señal {$senal}), procesos parados");
+            logger(NivelLog::Error, "Interrumpido (señal {$senal}), procesos parados");
             exit(-1);
         };
         foreach (array(SIGTERM, SIGINT, SIGHUP) as $senal) pcntl_signal($senal, $parar);
@@ -270,18 +287,15 @@ function ejecutarEnParalelo(array $config, string $script, int $n): int
             $procesos[$k]['terminados'][] = (int) $m[1];
             $ultimoNivelTerminado = microtime(true);
             $progreso->terminado((int) $m[1]);
+        } elseif (1 == $d && preg_match('/^' . BERTA_MARCA_TRABAJANDO . ' (\d+)(?: (\S+))?$/', $linea, $m)) {
+            // qué está haciendo cada proceso, para el aviso de espera
+            $procesos[$k]['nivel'] = (int) $m[1];
+            $procesos[$k]['sensor'] = $m[2] ?? null;
         } elseif (1 == $d) {
             fwrite(STDOUT, $linea . PHP_EOL);
         } else {
-            // qué está haciendo cada proceso, para el aviso de espera
             $procesos[$k]['ultimo'] = $linea;
             $procesos[$k]['ultimoCuando'] = microtime(true);
-            if (preg_match('/ V> Generando nivel de vuelo (\d+)00ft$/', $linea, $m)) {
-                $procesos[$k]['nivel'] = (int) $m[1];
-                $procesos[$k]['sensor'] = null;
-            } elseif (preg_match('/ V> Generando sensor (\S+)$/', $linea, $m)) {
-                $procesos[$k]['sensor'] = $m[1];
-            }
             fwrite(STDERR, etiquetarLinea($linea, "{$k}/{$n}") . PHP_EOL);
         }
     };
@@ -294,7 +308,7 @@ function ejecutarEnParalelo(array $config, string $script, int $n): int
             $donde = (null === $p['nivel']) ? "arrancando" : textoNivel((int) $p['nivel']) .
                 (null === $p['sensor'] ? "" : ", sensor {$p['sensor']}");
             $ultimo = trim(preg_replace('/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}/', '', $p['ultimo']));
-            logger(" I> Esperando al proceso {$k}/{$n} ({$pendientes} niveles pendientes): {$donde}; último mensaje hace " .
+            logger(NivelLog::Info, "Esperando al proceso {$k}/{$n} ({$pendientes} niveles pendientes): {$donde}; último mensaje hace " .
                 formatoDuracion($ahora - $p['ultimoCuando']) . ('' === $ultimo ? "" : ": «{$ultimo}»"));
         }
     };
@@ -336,11 +350,11 @@ function ejecutarEnParalelo(array $config, string $script, int $n): int
                 if (0 == count($procesos[$k]['pipes'])) {
                     $procesos[$k]['codigo'] = proc_close($procesos[$k]['proc']);
                     if (0 === $procesos[$k]['codigo']) {
-                        logger(" V> Proceso {$k}/{$n} terminado (" . count($procesos[$k]['terminados']) . " niveles)");
+                        logger(NivelLog::Detalle, "Proceso {$k}/{$n} terminado (" . count($procesos[$k]['terminados']) . " niveles)");
                     }
                     if (0 !== $procesos[$k]['codigo'] && !$fallo) {
                         $fallo = true;
-                        logger(" E> El proceso {$k}/{$n} ha terminado con error (código {$procesos[$k]['codigo']}), se paran los demás");
+                        logger(NivelLog::Error, "El proceso {$k}/{$n} ha terminado con error (código {$procesos[$k]['codigo']}), se paran los demás");
                         foreach ($procesos as $j => $p) {
                             if (null === $p['codigo'] && $j != $k) proc_terminate($p['proc']);
                         }
@@ -356,7 +370,7 @@ function ejecutarEnParalelo(array $config, string $script, int $n): int
             $faltan = array_merge($faltan, array_diff($p['niveles'], $p['terminados']));
         }
         sort($faltan);
-        logger(" E> Niveles sin terminar (" . count($faltan) . "): " . implode(' ', $faltan));
+        logger(NivelLog::Error, "Niveles sin terminar (" . count($faltan) . "): " . implode(' ', $faltan));
         return -1;
     }
     $progreso->resumen();

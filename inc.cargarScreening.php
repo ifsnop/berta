@@ -42,16 +42,16 @@ TerrainHeight 1661.2135000000321
 function crearRdbFromScreeningV2(string $filepath) {
 
     if (false === ($contenidoFichero = @file($filepath, FILE_SKIP_EMPTY_LINES | FILE_IGNORE_NEW_LINES))) {
-	logger(" E> No ha sido posible leer el fichero: >" . $filepath . "<");
+	logger(NivelLog::Error, "No ha sido posible leer el fichero: >" . $filepath . "<");
 	exit(-1);
     }
 
     if ("Version 2" != trim($contenidoFichero[1])) {
-	logger(" E> Solo válido para screenings v2");
+	logger(NivelLog::Error, "Solo válido para screenings v2");
 	exit(-1);
     }
 
-    logger(" D> Procesando fichero screening versión 2");
+    logger(NivelLog::Depuracion, "Procesando fichero screening versión 2");
     $screening = array(
 	'site'     	=> substr(trim($contenidoFichero[0]), DISTANCIA_A_SITE),
 	'version' => (int) substr(trim($contenidoFichero[1]), DISTANCIA_A_VERSION),
@@ -67,7 +67,7 @@ function crearRdbFromScreeningV2(string $filepath) {
 	'method'   	=> false,
     );
 
-    logger(" D> Generando .rdb asociado");
+    logger(NivelLog::Depuracion, "Generando .rdb asociado");
     [$lat, $lon] = DECtoDMS($screening['latitude'], $screening['longitude']);
     $screening['name'] = strtolower(preg_replace('/\s+/', '_', $screening['site']));
     $content = "radarIdentifier: \"{$screening['name']}\"
@@ -106,7 +106,7 @@ comments: \"RADAR: \"
 
     file_put_contents($screening['name'] . ".rdb", $content);
 
-    logger(" N> Generado fichero >{$screening['name']}.rdb<");
+    logger(NivelLog::Salida, "Generado fichero >{$screening['name']}.rdb<");
     exit(0);
 
 }
@@ -123,7 +123,7 @@ comments: \"RADAR: \"
 function errorScreening(string $fichero, array $lineas, int $indice, string $motivo): never
 {
 	$contenido = $lineas[$indice] ?? '(fin de fichero)';
-	logger(" E> Screening >{$fichero}< mal formado en el registro " . ($indice + 1) .
+	logger(NivelLog::Error, "Screening >{$fichero}< mal formado en el registro " . ($indice + 1) .
 		" (sin contar líneas vacías): {$motivo}. Contenido: >" . trim((string) $contenido) . "<");
 	exit(-1);
 }
@@ -142,12 +142,12 @@ function cargarDatosTerreno($radar, float $forzarAlcance = -1.0)
 
 	// esta funcion guarda el contenido del fichero en un array 
 	if (false === ($contenidoFichero = @file($radar['screening'], FILE_SKIP_EMPTY_LINES | FILE_IGNORE_NEW_LINES))) {
-		logger(" E> No ha sido posible leer el fichero: >" . $radar['screening'] . "<");
+		logger(NivelLog::Error, "No ha sido posible leer el fichero: >" . $radar['screening'] . "<");
 		exit(-1);
 	}
 
 	if ("Version 2" == trim($contenidoFichero[1])) {
-		logger(" D> Procesando fichero screening versión 2");
+		logger(NivelLog::Depuracion, "Procesando fichero screening versión 2");
 		$screening = array(
 			'site'     	=> substr(trim($contenidoFichero[0]), DISTANCIA_A_SITE),
 			'version' => (int) substr(trim($contenidoFichero[1]), DISTANCIA_A_VERSION),
@@ -185,11 +185,11 @@ function cargarDatosTerreno($radar, float $forzarAlcance = -1.0)
 		// la posición del screening debe ser la del radar: el radio de cada acimut depende de la latitud
 		if (isset($radar['lat'], $radar['lon']) &&
 			(abs($screening['latitude'] - $radar['lat']) > 0.001 || abs($screening['longitude'] - $radar['lon']) > 0.001)) {
-			logger(" N> El screening >{$radar['screening']}< está en lat {$screening['latitude']} lon {$screening['longitude']}" .
+			logger(NivelLog::Aviso, "El screening >{$radar['screening']}< está en lat {$screening['latitude']} lon {$screening['longitude']}" .
 				" y el radar en lat {$radar['lat']} lon {$radar['lon']}: se usa la posición del .rdb");
 		}
 	} else {
-		logger(" D> Procesando fichero screening versión 1");
+		logger(NivelLog::Depuracion, "Procesando fichero screening versión 1");
 		$screening = array(
 			'site'     	=> substr(trim($contenidoFichero[0]), DISTANCIA_A_SITE),
 			'k-factor' 	=> doubleval(substr(trim($contenidoFichero[1]), DISTANCIA_A_K_FACTOR)),
@@ -209,7 +209,7 @@ function cargarDatosTerreno($radar, float $forzarAlcance = -1.0)
 	}
 	//TRATAMIENTO DE LOS DATOS DE LOS AZIMUTHS (Segunda parte del fichero)
 	// recorremos los azimuths
-	logger(" V> Cargado contenido de >" . $radar['screening'] . "< totalAzimuths(" . $screening['totalAzimuths'] . ")");
+	logger(NivelLog::Detalle, "Cargado contenido de >" . $radar['screening'] . "< totalAzimuths(" . $screening['totalAzimuths'] . ")");
 	$timer = microtime(true);
 	for ($i = 0; $i < $screening['totalAzimuths']; $i++) {
 		$listaObstaculos = array();
@@ -281,7 +281,7 @@ function cargarDatosTerreno($radar, float $forzarAlcance = -1.0)
 		$screening['listaAzimuths'][$acimutActual] = $listaObstaculos;
 	} // end for exterior
 
-	logger(" I> Cargado contenido de >" . $radar['screening'] . "< en " . round(microtime(true) - $timer, 3) . "s");
+	logger(NivelLog::Detalle, "Cargado contenido de >" . $radar['screening'] . "< en " . round(microtime(true) - $timer, 3) . "s");
 	// Radio medio aumentado, sólo para estimaciones y herramientas de medida. El cálculo de coberturas usa el
 	// radio de cada acimut, k · R_dir(latitud, acimut), como PREDICT (P2, ver radioDireccionalWGS84()).
 	$screening['radioTerrestreAumentado'] = $screening['k-factor'] * BERTA_RADIO_TERRESTRE;
@@ -292,18 +292,18 @@ function cargarDatosTerreno($radar, float $forzarAlcance = -1.0)
 	if ($forzarAlcance > 0) {
 		// utiliza el alcance que pasamos a la función
 		$radar['range'] = $forzarAlcance;
-		logger(" I> Se ha forzado un alcance de " . $radar['range'] .
+		logger(NivelLog::Detalle, "Se ha forzado un alcance de " . $radar['range'] .
 			"NM / " . ($radar['range'] * BERTA_MILLA_NAUTICA_EN_METROS) . "m");
 	} else {
 		// utiliza el alcance definido en el .rdb para un radar secundario
 		$radar['range'] = $radar['secondaryMaximumRange'];
-		logger(" I> El alcance definido en el fichero del radar es {$radar['range']}NM / " .
+		logger(NivelLog::Detalle, "El alcance definido en el fichero del radar es {$radar['range']}NM / " .
 			$radar['range'] * BERTA_MILLA_NAUTICA_EN_METROS . "m");
 	}
 	// PREDICT corta el perfil con un muro vertical en su propio alcance oblicuo (SRS-ALG-LOS 3.6): si el del .rdb
 	// es mayor, más allá de ese alcance no habrá cobertura. Los screenings antiguos traen Range 0.
 	if ($forzarAlcance <= 0 && $alcanceScreening > 0 && abs($alcanceScreening - (float) $radar['range']) > 0.01) {
-		logger(" N> El screening >{$radar['screening']}< se calculó con un alcance de {$alcanceScreening}NM" .
+		logger(NivelLog::Aviso, "El screening >{$radar['screening']}< se calculó con un alcance de {$alcanceScreening}NM" .
 			" y el .rdb define {$radar['range']}NM");
 	}
 	$screening['range'] = $radar['range'];
@@ -312,7 +312,7 @@ function cargarDatosTerreno($radar, float $forzarAlcance = -1.0)
 
 	/*
         if ( false !== strpos($radar['radar'], "-psr") ) {
-            logger(" I> Detectado PSR, ajustando nombre, REVISAR porque ahora screening|site no se usa"); exit(-1);
+            logger(NivelLog::Info, "Detectado PSR, ajustando nombre, REVISAR porque ahora screening|site no se usa"); exit(-1);
             $radar['screening']['site'] = $radar['screening']['site'] . "_PSR";
         }
        */

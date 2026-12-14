@@ -96,6 +96,21 @@ php main.php -r aspontes -s 100,3000,100 --agl --dted /data/dted
   with 720 azimuths. Each level then takes about a second. `-j auto` accounts for that memory.
 * Not combined with `--geopotential` or `--min-altitude`.
 
+## Log
+
+Messages go to stderr, so stdout only carries the `-l` list and the help.
+
+| Option | Shows |
+|---|---|
+| `-q`, `--quiet` | errors only (`E>`) |
+| (default) | errors, warnings (`N>`), progress (`I>`) and result lines |
+| `-v`, `--verbose` | also per radar, level and file detail (`V>`) |
+| `-vv` | also debugging: memory, internal timings and parameters (`D>`) |
+
+Each line starts with the date and its level letter (`2026-12-14 21:53:25.962 I> BERTA 2.0`). Result lines (areas,
+minimum-altitude bands, where the output went) are printed without either. With `-j`, the processes use the same
+level and their lines carry a `[k/N]` tag. `-q` and `-v` cannot be combined.
+
 ## Performance
 
 * **PHP JIT.** When OPcache is available but its JIT is off (the usual CLI setup), `main.php` restarts itself
