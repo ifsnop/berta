@@ -225,29 +225,90 @@ function problemasArgumentos(array $args, string $shortopts, array $longopts): a
     return $problemas;
 }
 
+/**
+ * Líneas de un grupo de la ayuda: cada fila [opción, descripción] con la opción en una columna de $col
+ * caracteres y la descripción partida por palabras hasta $ancho, con sangría colgante. Si la opción no cabe en
+ * su columna, la descripción empieza en la línea siguiente. Cuenta caracteres, no bytes (las tildes).
+ *
+ * @param array $filas lista de [opción, descripción]
+ * @return array líneas sin salto final, de $ancho caracteres como mucho
+ */
+function lineasAyuda(array $filas, int $col = 28, int $ancho = 79): array
+{
+    $lineas = array();
+    $sangria = str_repeat(' ', $col);
+    foreach ($filas as [$opcion, $texto]) {
+        $cabeza = '  ' . $opcion;
+        if (mb_strlen($cabeza) > $col - 2) { // no queda ni un espacio de separación: la opción va sola
+            $lineas[] = $cabeza;
+            $cabeza = '';
+        }
+        $linea = $cabeza . str_repeat(' ', $col - mb_strlen($cabeza));
+        $vacia = true;
+        foreach (explode(' ', $texto) as $palabra) {
+            if (!$vacia && mb_strlen($linea) + 1 + mb_strlen($palabra) > $ancho) {
+                $lineas[] = $linea;
+                $linea = $sangria;
+                $vacia = true;
+            }
+            $linea .= ($vacia ? '' : ' ') . $palabra;
+            $vacia = false;
+        }
+        $lineas[] = $linea;
+    }
+    return $lineas;
+}
+
+/**
+ * Ayuda de la línea de comandos, para un terminal de 80 columnas. La opción interna --trabajador (procesos de
+ * -j) no se muestra.
+ */
 function printHelp()
 {
-    print "BERTA " . BERTA_VERSION . PHP_EOL;
-    print "-r radar_list            | --radar-list radar_list (lista entre comillas, si lista vacía coje todos los disponibles)" . PHP_EOL;
-    print "-m max_range             | --max-range (alcance máximo en NM)" . PHP_EOL;
-    print "-1 (default)             | --monoradar (default)" . PHP_EOL;
-    print "-2                       | --multiradar" . PHP_EOL;
-    print "   -u                    | --unica (multicobertura como una sola suma de todas)" . PHP_EOL;
-    print "-f                       | --force (ignora cache)" . PHP_EOL;
-    print "-l                       | --list (lista radares disponibles)" . PHP_EOL;
-    print "-d                       | --radar-data (path of radar_data.rbk, default ./spain.tsk)" . PHP_EOL;
-    print "-s single|min,max,step   | --steps min,max,step (in FL) default (1,400,1) or calculate only single FL; con --agl, en pies sobre el terreno (obligatorio)" . PHP_EOL;
-    print "-c                       | --cone (activa cálculo del cono de silencio)" . PHP_EOL;
-    print "                         | --geopotential (experimental: cada FL es una altitud geopotencial ISA y se calcula a su altitud geométrica, como PREDICT; escribe en los mismos directorios, usa -O para separarlo)" . PHP_EOL;
-    print "                         | --agl (cobertura a alturas sobre el terreno: -s en pies AGL, KML relativeToGround; sólo screenings v2; no con --geopotential ni --min-altitude)" . PHP_EOL;
-    print "                         | --dted dir (raíz del DTED de PREDICT para --agl, con level{0,1,2}/srtm.dt{N}/dted o un árbol DTED; por defecto \$BERTA_DTED)" . PHP_EOL;
-    print "-z                       | --disable-kmz (desactiva kmz y genera kml)" . PHP_EOL;
-    print "-O dir                   | --output-dir dir (directorio de salida, con MONO/ y MULTI/ dentro; por defecto ./RESULTADOS)" . PHP_EOL;
-    print "                         | --min-altitude[=K] (con un barrido -s: mapa con el nivel más bajo con cobertura de cada punto, por radar y, con -2, por conjunto con al menos K radares; K = 1 por defecto)" . PHP_EOL;
-    print "                         | --palette=" . implode("|", BERTA_ALTMIN_PALETAS) . " (colores del mapa de altitud mínima, del nivel más bajo al más alto; por defecto " . BERTA_ALTMIN_PALETA_DEFECTO . ")" . PHP_EOL;
-    print "-j N|auto                | --jobs N|auto (calcula N niveles de vuelo a la vez, en N procesos; auto según núcleos y memoria; por defecto 1)" . PHP_EOL;
-    print "-h                       | --help" . PHP_EOL;
-    return;
+    $grupos = array(
+        'Radares' => array(
+            ['-r, --radar-list "r1 r2"', 'Radares a calcular, entre comillas. Vacío: todos.'],
+            ['-l, --list', 'Lista los radares disponibles.'],
+            ['-d, --radar-data DIR', 'Directorio de la base de radares, con radar_data.rbk dentro (por defecto ./spain.tsk).'],
+            ['-m, --max-range NM', 'Alcance máximo en NM, en vez del del .rdb.'],
+            ['-k, --screening-file F', 'Genera el .rdb de un screening versión 2 y termina.'],
+        ),
+        'Niveles y cálculo' => array(
+            ['-s, --steps FL|min,max,paso', 'Un nivel de vuelo o un barrido (por defecto 1,400,1). Con --agl, pies sobre el terreno (obligatorio).'],
+            ['-1, --monoradar', 'Cobertura de cada radar (por defecto).'],
+            ['-2, --multiradar', 'Cobertura conjunta de los radares de -r.'],
+            ['-u, --unica', 'Con -2, añade una capa única con todas juntas.'],
+            ['-c, --cone', 'Resta el cono de silencio definido en el .rdb.'],
+            ['    --agl', 'Alturas sobre el terreno: -s en pies AGL y KML relativeToGround. Solo screenings versión 2; no con --geopotential ni --min-altitude.'],
+            ['    --dted DIR', 'DTED de PREDICT para --agl: level{0,1,2}/ srtm.dt{N}/dted o un árbol DTED (por defecto $BERTA_DTED).'],
+            ['    --geopotential', 'Experimental: cada FL es una altitud geopotencial ISA, calculada a su altitud geométrica como PREDICT. Usa los mismos directorios de salida: sepáralo con -O.'],
+        ),
+        'Mapa de altitud mínima' => array(
+            ['    --min-altitude[=K]', 'Con un barrido -s: el nivel más bajo con cobertura en cada punto, por radar y, con -2, por conjunto de al menos K radares (K = 1 por defecto).'],
+            ['    --palette=NOMBRE', 'Colores del nivel más bajo al más alto (por defecto ' . BERTA_ALTMIN_PALETA_DEFECTO . '): '
+                . implode(', ', BERTA_ALTMIN_PALETAS) . '.'],
+        ),
+        'Salida y ejecución' => array(
+            ['-O, --output-dir DIR', 'Directorio de salida, con MONO/ y MULTI/ dentro (por defecto ./RESULTADOS).'],
+            ['-z, --disable-kmz', 'Escribe KML en vez de KMZ.'],
+            ['-f, --force', 'Ignora la caché y recalcula.'],
+            ['-j, --jobs N|auto', 'Calcula N niveles a la vez, en N procesos; auto según núcleos y memoria (por defecto 1).'],
+            ['-h, --help', 'Muestra esta ayuda.'],
+        ),
+    );
+    $salida = array(
+        'BERTA ' . BERTA_VERSION . ' - coberturas radar a partir de screenings de PREDICT',
+        '',
+        'Uso: php main.php -r "radar1 radar2 ..." [-s FL | -s min,max,paso] [opciones]',
+    );
+    foreach ($grupos as $titulo => $filas) {
+        array_push($salida, '', $titulo, ...lineasAyuda($filas));
+    }
+    array_push($salida, '', 'Ejemplos',
+        '  php main.php -r sesolles -s 100',
+        '  php main.php -2 -r "barajas paracuellos1" -s 50,300,10 -j auto',
+        '  php main.php -r sesolles -s 500 --agl --dted /ruta/al/dted');
+    print implode(PHP_EOL, $salida) . PHP_EOL;
 }
 
 function programaPrincipal(array $config)
