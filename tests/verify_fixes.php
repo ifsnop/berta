@@ -58,6 +58,7 @@ $ITEMS = [
     ['X5', 'Multi-radar', '"Inversa" view matches radar names by substring', 'not in patch', 'check_X5', false],
     ['X6', 'Multi-radar', 'Multi-radar cost grows as 2^N (= S3)', 'Change 8', 'check_X6', true],
     ['X7', 'Multi-radar', 'Per-level union fills holes that touch their outer ring (triple zone shown as double)', 'KML_normalizePolygonsForKML()', 'check_X7', false],
+    ['X8', 'Multi-radar', 'Union lost most of a radar when its outline had near-coincident vertices (sum of zones > union)', 'normalizarEntradasBarrido()', 'check_X8', false],
     ['O1', 'Output/options', 'KMZ file name without flight level (overwritten every level)', 'not in patch', 'check_O1', false],
     ['O2', 'Output/options', 'Multi output name without the radar set (overwritten every run)', 'directorioMultiradar()', 'check_O2', false],
     ['O3', 'Output/options', '--screening-file long option unusable (missing ":")', 'commit 161aa2b', 'check_O3', false],
@@ -635,6 +636,24 @@ function check_X6(): array {
     if (crashed($r)) return res('ERROR', '9-radar run crashed');
     return res_tiempo($r[3] < 30, $carga, sprintf('9 radars at FL150 in %.1f s (before: about 70 s)', $r[3]),
         sprintf('9 radars at FL150 took %.1f s (target < 30 s; patched code ≈ 11 s)', $r[3]));
+}
+
+function check_X8(): array {
+    // Las zonas de cada grado no se solapan y cubren la unión: la suma de los grados debe ser el área de la unión.
+    // Casos que fallaban (contornos con pellizcos a 1e-13 grados o espigas A→B→A'): aspontes+sesolles a FL010
+    // (unión 101.201 km² en vez de 143.587) y sesolles+paracuellos1 a FL020.
+    $ws = workspace('X8'); $bad = []; $detalle = [];
+    foreach ([['aspontes sesolles', 10], ['sesolles paracuellos1', 20]] as [$set, $fl]) {
+        $r = berta($ws, ['-2', '-r', $set, '-s', (string) $fl, '-z', '-f']);
+        if (crashed($r)) { $bad[] = "$set FL$fl failed (code {$r[0]})"; continue; }
+        if (!preg_match('/^Áreas FL\d+ \(km²\): (.*); unión ([\d.]+)$/mu', $r[2], $m)) { $bad[] = "$set FL$fl: no area line"; continue; }
+        preg_match_all('/ ([\d.]+)(?:,|$)/', $m[1], $g);
+        $suma = array_sum(array_map('floatval', $g[1])); $union = (float) $m[2];
+        $detalle[] = sprintf('%s FL%03d %.1f/%.1f km²', $set, $fl, $suma, $union);
+        if (abs($suma - $union) > 1e-4 * max($union, 1.0)) $bad[] = sprintf('%s FL%03d: zones %.1f km² but union %.1f km²', $set, $fl, $suma, $union);
+    }
+    return $bad ? res('OPEN', implode('; ', $bad))
+        : res('FIXED', 'sum of zones equals the union (' . implode(', ', $detalle) . ')');
 }
 
 function check_X7(): array {

@@ -122,10 +122,31 @@ hole of the level-2 union that touches it where two double cells meet. Ring nest
 decided with a vertex that is **not** on the candidate container's border, or the hole is turned into a
 filled polygon (review item X7, `anilloDentroDe()` in `inc.guardar.php`).
 
+### Input normalization
+
+The PHP implementation does not call the library's public `intersect()`/`difference()`/`union()`: it runs
+one sweep (`MR\Algorithm::combine()` of `segments()`) per pair and selects both results from it. Those
+internal pieces skip the input normalization that the public operations do first
+(`Algorithm::normalizeInputs()`: snap vertices closer than a tolerance, insert vertices that lie on an
+edge). Coverage outlines can contain near-coincident vertices: pinches about 1e-13° wide, or zero-width
+spikes A→B→A′ with A′ about 1e-12° from A. Without normalization the sweep fills the wrong side and drops
+almost a whole radar. Aspontes + sesolles at FL010 gave a union of 101,201 km² instead of 143,587 km²,
+and 4 of 97 single-radar levels tested lost 90–98 % of their area.
+
+`normalizarEntradasBarrido()` therefore normalizes **all** radar polygons in one call before refining,
+with the same rule as the library:
+`InputNormalizer::normalize($polygons, max(InputNormalizer::detectPrecision($polygons), Algorithm::TOLERANCE))`.
+Because BERTA's coordinates have full precision, `detectPrecision()` returns 0 and the tolerance is
+`Algorithm::TOLERANCE` (1e-12°), so no vertex moves further than that. Normalizing all radars together
+also merges near-coincident vertices from different radars. This happens once per level, and only on a cache
+miss: 18 ms of the 2.1 s for 9 radars at FL150. Cells and unions produced by the sweep are not normalized again. Later
+public calls on them (`unionMany()` for the per-degree layers) normalize by themselves. Checker
+item X8 tests that the per-degree areas add up to the union.
+
 ## 7. Cache and progress
 
-- **Cache:** the result of a level is stored in `cache/multi/` under the SHA-1 of the flight level, the
-  radar names and the serialized input polygons. Any change to a single-radar coverage (new screening,
+- **Cache:** the result of a level is stored in `cache/multi/` under the SHA-1 of a cache version
+  (`BERTA_MULTI_CACHE_VERSION`), the flight level, the radar names and the serialized input polygons. Any change to a single-radar coverage (new screening,
   forced range `-m`, cone `-c`, a fix in the maths) gives a different key, so stale results are never
   reused; `-f` does not need to clear it.
 - **Progress:** the refinement logs when it starts, at most one progress line every

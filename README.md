@@ -111,6 +111,8 @@ Each line starts with the date and its level letter (`2026-12-14 21:53:25.962 I>
 minimum-altitude bands, where the output went) are printed without either. With `-j`, the processes use the same
 level and their lines carry a `[k/N]` tag. `-q` and `-v` cannot be combined.
 
+How `-j` splits the levels and how the processes communicate: [docs/parallel-jobs.md](docs/parallel-jobs.md).
+
 ## Performance
 
 * **PHP JIT.** When OPcache is available but its JIT is off (the usual CLI setup), `main.php` restarts itself

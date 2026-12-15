@@ -3,6 +3,9 @@ declare(strict_types=1);
 
 use Ifsnop\MartinezRueda as MR;
 
+/** Versión de la caché multiradar (cache/multi): cambia cuando cambia cómo se calculan sus resultados. */
+const BERTA_MULTI_CACHE_VERSION = 'v2-entradas-normalizadas';
+
 /**
  * Inicializa un array con las coberturas en polígonos Martinez-Rueda
  * y una lista de sensores que tienen polígonos válidos. 
@@ -276,7 +279,8 @@ function multicobertura(array &$coberturas, int $fl, array $calculoMode, int $al
 function multi_refinamiento(array $mr_polygons, string $flWithPad): array
 {
 	ksort($mr_polygons);
-	$clave = sha1($flWithPad . '|' . implode(',', array_keys($mr_polygons)) . '|' . serialize($mr_polygons));
+	// BERTA_MULTI_CACHE_VERSION: los resultados de antes de normalizar las entradas (multi_refinar) no se reutilizan
+	$clave = sha1(BERTA_MULTI_CACHE_VERSION . '|' . $flWithPad . '|' . implode(',', array_keys($mr_polygons)) . '|' . serialize($mr_polygons));
 	$ruta = "cache" . DIRECTORY_SEPARATOR . "multi" . DIRECTORY_SEPARATOR . $clave[0] . $clave[1] . DIRECTORY_SEPARATOR;
 	$fichero = $ruta . $clave . ".ser";
 	if (is_file($fichero)) {
@@ -300,6 +304,29 @@ function multi_refinamiento(array $mr_polygons, string $flWithPad): array
 }
 
 /**
+ * Prepara los polígonos de los radares para el barrido directo de multi_refinar() como lo hacen las operaciones
+ * públicas de la librería (union(), difference(), unionMany()... en Algorithm::normalizeInputs(), que es privada):
+ * tolerancia max(InputNormalizer::detectPrecision(), Algorithm::TOLERANCE) e InputNormalizer::normalize() con todos
+ * los radares a la vez, para que también se unifiquen los vértices casi coincidentes entre radares distintos.
+ *
+ * multi_refinar() usa las piezas internas (segments(), combine(), select*()) para reutilizar un barrido, y esas
+ * piezas no normalizan. Sin esto, los contornos de calculosFL() con vértices casi coincidentes (pellizcos a 1e-13
+ * grados, espigas A→B→A' con A' a 1e-12 de A) confundían el barrido: la unión de aspontes y sesolles a FL010 perdía
+ * el 90 % de aspontes (101.201 km² en vez de 143.536). Con coordenadas de precisión completa, como las de BERTA,
+ * detectPrecision() da 0 y la tolerancia es Algorithm::TOLERANCE (1e-12): ningún vértice se mueve más que eso.
+ * Las celdas y la unión que salen del barrido no se vuelven a normalizar; las operaciones públicas que se hagan
+ * después con ellas (unionMany() de las capas por grado) normalizan por su cuenta.
+ *
+ * @param array<string, MR\Polygon> $mr_polygons
+ * @return array<string, MR\Polygon> mismas claves; sin los radares que se queden sin anillos
+ */
+function normalizarEntradasBarrido(array $mr_polygons): array
+{
+	$tolerancia = max(MR\InputNormalizer::detectPrecision($mr_polygons), MR\Algorithm::TOLERANCE);
+	return array_filter(MR\InputNormalizer::normalize($mr_polygons, $tolerancia), fn(MR\Polygon $p): bool => $p->numPoints > 0);
+}
+
+/**
  * Refinamiento incremental: al añadir el radar S, cada celda P se parte en P∩S (pasa a tener S) y P−S (se
  * queda igual), y se añade S−(unión de los anteriores). Las celdas vacías se descartan, así que el trabajo
  * depende del número de zonas de solape que existen y no de las 2^N−1 combinaciones de radares.
@@ -319,6 +346,7 @@ function multi_refinar(array $mr_polygons, string $flWithPad): array
 {
 	ksort($mr_polygons);
 	$timer = microtime(true);
+	$mr_polygons = normalizarEntradasBarrido($mr_polygons);
 	$barridos = 0;
 	$celdas = array();
 	$cajas = array();      // nombre => caja de la celda
