@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "62d5c65e39e4cbee645bc44ef0f141c7",
+    "content-hash": "06c2989c2519b664ce236a8426abedf5",
     "packages": [
         {
             "name": "ifsnop/dted-php",
@@ -57,16 +57,16 @@
         },
         {
             "name": "ifsnop/martinez-rueda-php",
-            "version": "3.0.2",
+            "version": "3.1",
             "source": {
                 "type": "git",
                 "url": "https://github.com/ifsnop/martinez-rueda-php.git",
-                "reference": "c2b8e4ffab2c4ec52d21cc2d933cdaf5faca70c5"
+                "reference": "269ed3c09f364f1640bffb01bb08d613fe207ac5"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/ifsnop/martinez-rueda-php/zipball/c2b8e4ffab2c4ec52d21cc2d933cdaf5faca70c5",
-                "reference": "c2b8e4ffab2c4ec52d21cc2d933cdaf5faca70c5",
+                "url": "https://api.github.com/repos/ifsnop/martinez-rueda-php/zipball/269ed3c09f364f1640bffb01bb08d613fe207ac5",
+                "reference": "269ed3c09f364f1640bffb01bb08d613fe207ac5",
                 "shasum": ""
             },
             "require-dev": {
@@ -87,10 +87,10 @@
             "description": "Robust and tested library for boolean operations on polygons (union, intersection, difference, xor)",
             "support": {
                 "issues": "https://github.com/ifsnop/martinez-rueda-php/issues",
-                "source": "https://github.com/ifsnop/martinez-rueda-php/tree/3.0.2"
+                "source": "https://github.com/ifsnop/martinez-rueda-php/tree/3.1"
             },
-            "time": "2026-12-07T12:07:26+00:00",
-            "published-time": "2026-12-07T12:07:37+00:00"
+            "time": "2026-12-15T15:35:30+00:00",
+            "published-time": "2026-12-15T15:36:02+00:00"
         }
     ],
     "packages-dev": [

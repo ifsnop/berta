@@ -134,9 +134,9 @@ almost a whole radar. Aspontes + sesolles at FL010 gave a union of 101,201 km² 
 and 4 of 97 single-radar levels tested lost 90–98 % of their area.
 
 `normalizarEntradasBarrido()` therefore normalizes **all** radar polygons in one call before refining,
-with the same rule as the library:
-`InputNormalizer::normalize($polygons, max(InputNormalizer::detectPrecision($polygons), Algorithm::TOLERANCE))`.
-Because BERTA's coordinates have full precision, `detectPrecision()` returns 0 and the tolerance is
+with the library's own function: `Algorithm::normalizeInputs($polygons)`. That function became public in
+martinez-rueda-php 3.1, which BERTA requires (`composer.json`, and `main.php` stops with an error if an older
+version is installed). Because BERTA's coordinates have full precision, the tolerance is
 `Algorithm::TOLERANCE` (1e-12°), so no vertex moves further than that. Normalizing all radars together
 also merges near-coincident vertices from different radars. This happens once per level, and only on a cache
 miss: 18 ms of the 2.1 s for 9 radars at FL150. Cells and unions produced by the sweep are not normalized again. Later

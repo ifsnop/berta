@@ -36,6 +36,13 @@ require_once('vendor/autoload.php');
 
 use Ifsnop\MartinezRueda as MR;
 
+// vendor/ no está en git: con una martinez-rueda-php anterior a la 3.1 (normalizeInputs() era privada) la
+// multiradar fallaría a mitad del cálculo. composer.json pide ^3.1; aquí se avisa antes de empezar.
+if (!is_callable(array(MR\Algorithm::class, 'normalizeInputs'))) {
+    logger(NivelLog::Error, "La librería ifsnop/martinez-rueda-php instalada es anterior a la 3.1: ejecute composer install");
+    exit(-1);
+}
+
 $config = array(
     'sensores' => array(),
     /*

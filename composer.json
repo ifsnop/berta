@@ -4,7 +4,7 @@
         "shipmonk/dead-code-detector": "^1.1"
     },
     "require" : {
-        "ifsnop/martinez-rueda-php": "^3.0",
+        "ifsnop/martinez-rueda-php": "^3.1",
         "ifsnop/dted-php": "^1.1"
     }
 }
