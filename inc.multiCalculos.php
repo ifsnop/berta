@@ -10,7 +10,7 @@ const BERTA_MULTI_CACHE_VERSION = 'v2-entradas-normalizadas';
  * Inicializa un array con las coberturas en polígonos Martinez-Rueda
  * y una lista de sensores que tienen polígonos válidos. 
  */
-function init_polygons(array $coberturas)
+function init_polygons(array $coberturas, int $fl)
 {
 	$sensores = array();
 	$mr_polygons = array();
@@ -38,7 +38,9 @@ function init_polygons(array $coberturas)
 	sort($sensores);
 
 	if (0 == count($sensores) || 1 == count($sensores)) {
-		logger(NivelLog::Error, "No existen coberturas suficientes para seguir calculando (init_polygons)");
+		// no es un fallo: a ese nivel (p. ej. por debajo de los radares) no llegan dos radares (sale un aviso por nivel)
+		logger(NivelLog::Aviso, "Sin cobertura multiradar a " . textoNivel($fl) . ": " .
+			(0 == count($sensores) ? "ningún radar llega" : "sólo llega {$sensores[0]}"));
 		return false;
 	}
 	return array('sensores' => $sensores, 'mr_polygons' => $mr_polygons);
@@ -63,7 +65,7 @@ function multicobertura(array &$coberturas, int $fl, array $calculoMode, int $al
 	$timer = microtime(true);
 
 	if ( count($coberturas) < 2 ) {
-		logger(NivelLog::Error, "No existen coberturas suficientes para seguir calculando (multicobertura)");
+		logger(NivelLog::Aviso, "Sin cobertura multiradar a " . textoNivel($fl) . ": hacen falta al menos dos radares");
 		return false;
 	}
 
@@ -87,7 +89,7 @@ function multicobertura(array &$coberturas, int $fl, array $calculoMode, int $al
 	$coverages_per_level_KML = array();
 	$union_coverage_per_level_KML = array();
 
-	$ret = init_polygons($coberturas);
+	$ret = init_polygons($coberturas, $fl);
 	if (false === $ret)
 		return false;
 

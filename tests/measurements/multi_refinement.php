@@ -16,7 +16,7 @@ function combinaciones(array $e, int $k, int $desde = 0): array {
 $fl = sprintf('%03d', (int)($argv[1] ?? 150)); $sensors = array_slice($argv, 2) ?: explode(',', 'paracuellos1,alcolea,barajas,canchoblanco,erillas,monflorite,valdespina,valladolid,paracuellos2'); sort($sensors);
 $cob = []; foreach ($sensors as $s) { ob_start(); $p = calculosFL(loadRadar($s), (float)$fl, $fl, false); ob_end_clean(); if ($p !== false) $cob[$s] = ['polygons' => $p]; }
 // RDP cost (init_polygons)
-$t=microtime(true); $ip = init_polygons($cob); $tInit=microtime(true)-$t; $mr=$ip['mr_polygons'];
+$t=microtime(true); $ip = init_polygons($cob, (int) $fl); $tInit=microtime(true)-$t; $mr=$ip['mr_polygons'];
 $t=microtime(true); $mr2=[]; foreach ($cob as $s=>$c) $mr2[$s]=MR\Polygon::create()->fillFromArray($c['polygons']); $tNoRdp=microtime(true)-$t;
 $vin = array_sum(array_map(fn($c)=>array_sum(array_map('count',$c['polygons'])),$cob));
 printf("inputs: %d radars, %d vertices | init_polygons with RDP %.3fs, without RDP %.3fs\n", count($sensors), $vin, $tInit, $tNoRdp);

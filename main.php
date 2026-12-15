@@ -822,7 +822,8 @@ function programaPrincipal(array $config)
                     $fl, $coberturaAlMenos);
             }
             if ( false === $kml_multi) {
-                logger(NivelLog::Aviso, "No se han generado contornos para el nivel >" . textoNivel($fl) . "<");
+                // multicobertura() ya ha avisado del motivo
+                logger(NivelLog::Detalle, "No se han generado contornos para el nivel >" . textoNivel($fl) . "<");
                 continue;
             }
 

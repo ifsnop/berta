@@ -33,7 +33,7 @@ foreach ($sensors as $s) {
     }
     if ($p !== false) $cob[$s] = ['polygons' => $p];
 }
-ob_start(); $ip = init_polygons($cob); ob_end_clean();
+ob_start(); $ip = init_polygons($cob, (int) $fl); ob_end_clean();
 if (false === $ip) { fwrite(STDERR, "Menos de 2 radares con cobertura a FL$fl\n"); exit(2); }
 $mr = $ip['mr_polygons'];
 ksort($mr);
