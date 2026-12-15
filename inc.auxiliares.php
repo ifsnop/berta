@@ -232,6 +232,66 @@ function escribirAtomico(string $ruta, string $datos): bool
     return true;
 }
 
+/**
+ * Directorio de la caché (monoradar y multiradar) para todo el proceso, terminado en separador. Sin argumento lo
+ * consulta; con argumento lo fija (--cache-dir, una vez, al leer las opciones). Por defecto ./cache/, relativo al
+ * directorio actual, que heredan los procesos de -j.
+ */
+function directorioCache(?string $nuevo = null): string
+{
+    static $directorio = "." . DIRECTORY_SEPARATOR . "cache" . DIRECTORY_SEPARATOR;
+    if (null !== $nuevo) {
+        $nuevo = rtrim($nuevo, "/\\");
+        $directorio = ("" === $nuevo ? DIRECTORY_SEPARATOR : $nuevo . DIRECTORY_SEPARATOR);
+    }
+    return $directorio;
+}
+
+/**
+ * Fichero de la caché monoradar de un sensor y nivel: <caché>/<sensor>/<sensor>-<nivel>[-cono][-geo]-<firma8>.json.
+ * La firma va en el nombre para que dos definiciones distintas de un sensor con el mismo nombre (por ejemplo, la
+ * de SASSC y la de un proyecto con otro alcance o screening) tengan cada una su caché, en vez de pisarse y
+ * recalcularse cada vez que se alterna entre ellas. Que la firma del contenido coincida se sigue comprobando al leer.
+ */
+function ficheroCacheMono(string $sensor, int $fl, bool $cono, bool $geopotencial, string $firma): string
+{
+    return directorioCache() . $sensor . DIRECTORY_SEPARATOR . "{$sensor}-" . nombreNivel($fl) .
+        ($cono ? "-cono" : "") . ($geopotencial ? "-geo" : "") . "-" . substr($firma, 0, 8) . ".json";
+}
+
+/**
+ * Ruta del screening que cita un .rdb (línea screening:). Una ruta absoluta se usa tal cual. Una relativa se busca,
+ * por este orden: junto al .rdb (en su directorio y, si es un enlace simbólico, en el del fichero real), desde el
+ * directorio actual (lo que hacía siempre BERTA, p. ej. ./spain.tsk/radar_data.rbk/x.scr) y, por último, su nombre
+ * de fichero junto al .rdb. Así un .rdb vale enlazado o copiado en otro directorio, y ejecutando BERTA desde
+ * cualquier sitio. Si no existe en ninguno, devuelve la ruta tal cual: el error lo da quien lo lea.
+ */
+function resolverScreening(string $screening, string $ficheroRdb): string
+{
+    if ("" === $screening || str_starts_with($screening, "/") || preg_match('#^[A-Za-z]:[/\\\\]#', $screening)) {
+        return $screening;
+    }
+    $directorios = array(dirname($ficheroRdb));
+    $real = realpath($ficheroRdb);
+    if (false !== $real && dirname($real) !== $directorios[0]) {
+        $directorios[] = dirname($real);
+    }
+    $candidatos = array();
+    foreach ($directorios as $d) {
+        $candidatos[] = $d . DIRECTORY_SEPARATOR . $screening;
+    }
+    $candidatos[] = $screening;
+    foreach ($directorios as $d) {
+        $candidatos[] = $d . DIRECTORY_SEPARATOR . basename($screening);
+    }
+    foreach ($candidatos as $candidato) {
+        if (is_file($candidato)) {
+            return $candidato;
+        }
+    }
+    return $screening;
+}
+
 /*
  * Converts decimal degrees in degree, minute, seconds
  * @param $latitude double latitude in decimal degrees

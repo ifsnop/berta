@@ -24,7 +24,8 @@ sort($sensors);
 
 $cob = [];
 foreach ($sensors as $s) {
-    $cache = "cache/$s/$s-FL$fl.json";
+    // cache/<s>/<s>-FL<nnn>-<firma8>.json (ver ficheroCacheMono()); también el nombre de antes, sin firma
+    $cache = (glob("cache/$s/$s-FL$fl-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].json") ?: ["cache/$s/$s-FL$fl.json"])[0];
     $c = is_file($cache) ? json_decode((string) file_get_contents($cache), true) : null;
     if (is_array($c) && array_key_exists('poligonos', $c)) {
         $p = $c['poligonos'];

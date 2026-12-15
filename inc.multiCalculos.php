@@ -283,7 +283,7 @@ function multi_refinamiento(array $mr_polygons, string $flWithPad): array
 	ksort($mr_polygons);
 	// BERTA_MULTI_CACHE_VERSION: los resultados de antes de normalizar las entradas (multi_refinar) no se reutilizan
 	$clave = sha1(BERTA_MULTI_CACHE_VERSION . '|' . $flWithPad . '|' . implode(',', array_keys($mr_polygons)) . '|' . serialize($mr_polygons));
-	$ruta = "cache" . DIRECTORY_SEPARATOR . "multi" . DIRECTORY_SEPARATOR . $clave[0] . $clave[1] . DIRECTORY_SEPARATOR;
+	$ruta = directorioCache() . "multi" . DIRECTORY_SEPARATOR . $clave[0] . $clave[1] . DIRECTORY_SEPARATOR;
 	$fichero = $ruta . $clave . ".ser";
 	if (is_file($fichero)) {
 		$cacheado = unserialize(

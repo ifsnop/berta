@@ -124,6 +124,29 @@ level and their lines carry a `[k/N]` tag. `-q` and `-v` cannot be combined.
 
 How `-j` splits the levels and how the processes communicate: [docs/parallel-jobs.md](docs/parallel-jobs.md).
 
+## Use From Other Programs
+
+These options let another program (for example a web interface) drive BERTA without reading its log:
+
+| Option | Does |
+|---|---|
+| `--progress` | Writes progress markers on stdout, with or without `-j`: first `BERTA-NIVELES <levels> <processes>`, then `BERTA-TRABAJANDO <fl> [<sensor>]` when a level or a radar starts and `BERTA-NIVEL-TERMINADO <fl>` when a level is finished. Nothing else is written on stdout. |
+| `-l --json` | Lists the sensors as JSON, sorted by name: name, type, position, range in NM and cone that the calculation will use (the primary ones for `-psr`), and the paths of the `.rdb` and the screening, whether it exists and its version. |
+| `--cache-dir DIR` | Keeps the single-radar and multi-radar caches in `DIR` instead of `./cache` (also passed to the `-j` processes). |
+| `-k F --rdb-dir DIR [--json]` | Checks the whole version 2 screening `F` (a malformed one stops with an error and writes nothing) and writes the sensor to `DIR`: `<name>.rdb` and a copy of the screening, `<name>.scr`. The name comes from the screening's `Site`. With `--json`, prints the sensor's data. |
+
+```
+php main.php -2 -r "barajas paracuellos1" -s 0,400,10 -j auto -d /data/project -O /data/job/out --cache-dir /data/cache --progress
+```
+
+* **Screening path.** A relative `screening:` path in a `.rdb` is looked up next to the `.rdb` (and next to the
+  real file if the `.rdb` is a symbolic link), then from the current directory, then by its file name next to
+  the `.rdb`. A `.rdb` can therefore be copied or linked into another directory and BERTA run from anywhere.
+* **Cache files.** A single-radar cache file carries the first 8 characters of its fingerprint in its name
+  (`cache/<radar>/<radar>-FL100-1a2b3c4d.json`). Two definitions of a radar with the same name, such as
+  another range or screening, keep separate caches. Files named without a fingerprint (earlier versions) are
+  no longer read and can be deleted.
+
 ## Performance
 
 * **PHP JIT.** When OPcache is available but its JIT is off (the usual CLI setup), `main.php` restarts itself

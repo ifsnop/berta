@@ -81,6 +81,11 @@ $ITEMS = [
     ['P2', 'Precision', 'Earth model: 6371 km sphere instead of PREDICT\'s k·R_dir per azimuth and WGS84 positions', 'docs/predict-screening-geometry.md', 'check_P2', false],
     ['S2', 'Speed', 'Full FL1-400 single-radar sweep (profile once per radar, segment rejection)', 'Change 6B-C', 'check_S2', true],
     ['S4', 'Speed', 'Flight levels computed in parallel (-j N): same files as -j 1, faster, a failing level stops the run', 'inc.paralelo.php', 'check_S4', true],
+    ['W1', 'Web support', '--progress: progress markers on stdout (levels and processes, level/sensor started, level finished), same with -j, nothing without it', 'ProgresoNiveles', 'check_W1', false],
+    ['W2', 'Web support', '-l --json: every sensor of the radar data (and its -psr) with position, range, cone and screening', 'listaSensoresJson()', 'check_W2', false],
+    ['W3', 'Web support', '--cache-dir DIR (mono and multi, also with -j); two definitions of a sensor with the same name keep separate caches', 'directorioCache(), ficheroCacheMono()', 'check_W3', false],
+    ['W4', 'Web support', 'Relative screening path found next to the .rdb (copied or symlinked) when BERTA runs from another directory', 'resolverScreening()', 'check_W4', false],
+    ['W5', 'Web support', '-k --rdb-dir DIR [--json]: whole v2 screening validated, sensor (.rdb + .scr) written to DIR; malformed or v1 rejected without files', 'crearRdbFromScreeningV2()', 'check_W5', false],
     ['R1', 'Regression', 'Coverage matches the PREDICT reference GeoTIFFs (tests/predict/cases.json)', 'tests/predict_geotiff_compare.php', 'check_R1', false],
     ['Q1', 'Open question', 'What are the PREDICT screening points? (decides E4) — answered', 'manual', 'check_Q', false],
     ['Q2', 'Open question', 'Which Earth radius and distances does PREDICT use? (decides P2) — answered', 'manual', 'check_Q', false],
@@ -122,9 +127,19 @@ function workspace(string $name, bool $datosPropios = false): string {
     return $ws;
 }
 
+/**
+ * Fichero de la caché monoradar de un sensor y nivel en $ws: cache/<s>/<s>-FL<nnn><sufijo>-<firma8>.json (la firma
+ * va en el nombre, ver ficheroCacheMono()). Si hay varios (varias definiciones del sensor), el más reciente.
+ */
+function cache_mono(string $ws, string $s, int $fl, string $sufijo = ''): ?string {
+    $f = glob(sprintf('%s/cache/%s/%s-FL%03d%s-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].json', $ws, $s, $s, $fl, $sufijo)) ?: [];
+    usort($f, fn($a, $b) => filemtime($b) <=> filemtime($a));
+    return $f[0] ?? null;
+}
+
 /** Ejecuta main.php con los argumentos dados en $ws. Devuelve [código, stdout, stderr, segundos]. */
-function berta(string $ws, array $args, int $timeout = 900): array {
-    $cmd = array_merge([PHP_BINARY, 'main.php'], $args);
+function berta(string $ws, array $args, int $timeout = 900, string $script = 'main.php'): array {
+    $cmd = array_merge([PHP_BINARY, $script], $args);
     $t = microtime(true);
     $p = proc_open($cmd, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $ws);
     if (!is_resource($p)) return [-1, '', 'proc_open failed', 0.0];
@@ -678,7 +693,7 @@ function check_X7(): array {
         $niveles = []; foreach ($pm as [$_, $k, $body]) $niveles[(int) $k] = kml_polygons($body);
         $mono = []; $la0 = 90; $la1 = -90; $lo0 = 180; $lo1 = -180;
         foreach ($S as $s) {
-            $j = json_decode((string) @file_get_contents(sprintf('%s/cache/%s/%s-FL%03d.json', $ws, $s, $s, $fl)), true);
+            $j = json_decode((string) @file_get_contents((string) cache_mono($ws, $s, $fl)), true);
             $mono[$s] = is_array($j['poligonos'] ?? null) ? $j['poligonos'] : [];
             foreach ($mono[$s] as $ring) foreach ($ring as [$a, $b]) { $la0 = min($la0, $a); $la1 = max($la1, $a); $lo0 = min($lo0, $b); $lo1 = max($lo1, $b); }
         }
@@ -799,7 +814,8 @@ function check_O7(): array {
     // caché antigua con un anillo vacío
     rmtree("$ws/RESULTADOS");
     @mkdir("$ws/cache/zshort", 0775, true);
-    file_put_contents("$ws/cache/zshort/zshort-FL300.json", '[[]]'); touch("$ws/cache/zshort/zshort-FL300.json", time() + 60); clearstatcache();
+    $c = cache_mono($ws, 'zshort', 300) ?? "$ws/cache/zshort/zshort-FL300-00000000.json"; // el que leería BERTA
+    file_put_contents($c, '[[]]'); touch($c, time() + 60); clearstatcache();
     $r = berta($ws, ['-r', 'zshort', '-s', '300', '-z']);
     if (crashed($r)) $bad[] = 'crash with an old [[]] cache';
     elseif (mono_kml($ws, 'zshort', 300) !== null) $bad[] = 'KML written from an old [[]] cache';
@@ -968,8 +984,8 @@ function check_O11(): array {
     }
     $kB = (string) mono_kml($wsB, 'paracuellos1', 400);
     if (!str_contains($kB, 'FL400 (12.215 m)') || !str_contains($kB, 'geopotencial')) return res('OPEN', '--geopotential KML label/name does not show the geometric height or the option');
-    $cA = "$wsA/cache/paracuellos1/paracuellos1-FL400.json"; $cB = "$wsB/cache/paracuellos1/paracuellos1-FL400-geo.json";
-    if (!is_file($cA) || !is_file($cB) || is_file("$wsB/cache/paracuellos1/paracuellos1-FL400.json")) return res('OPEN', 'caches are not kept apart (-geo file expected only with --geopotential)');
+    $cA = (string) cache_mono($wsA, 'paracuellos1', 400); $cB = (string) cache_mono($wsB, 'paracuellos1', 400, '-geo');
+    if (!is_file($cA) || !is_file($cB) || null !== cache_mono($wsB, 'paracuellos1', 400)) return res('OPEN', 'caches are not kept apart (-geo file expected only with --geopotential)');
     $fA = json_decode((string) file_get_contents($cA), true)['firma'] ?? null; $fB = json_decode((string) file_get_contents($cB), true)['firma'] ?? null;
     if (!$fA || $fA === $fB) return res('OPEN', 'the --geopotential cache has the same fingerprint as the default one');
     $lista = function (string $ws): array {
@@ -1161,6 +1177,170 @@ function check_S4(): array {
     $detalle = sprintf('%d files identical (%d KML), %.1f s with -j 1, %.1f s with -j %d; a failing level stops the run (code %d)', count($a), $kml, $r1[3], $rN[3], $j, $rF[0]);
     if ($j < 2) return res('FIXED', $detalle . '; speed not tested (1 core)');
     return res_tiempo($rN[3] < 0.75 * $r1[3], $carga, $detalle, $detalle . sprintf('; -j %d should take under 75 %% of -j 1', $j));
+}
+
+// ---------------------------------------------------------------- soporte para berta-web (W)
+/** Líneas de stdout de una ejecución con --progress: [marcas, otras líneas]. */
+function marcas_progreso(string $stdout): array {
+    $marcas = []; $otras = [];
+    foreach (preg_split('/\R/', trim($stdout), -1, PREG_SPLIT_NO_EMPTY) as $l) {
+        if (preg_match('/^BERTA-(NIVELES|TRABAJANDO|NIVEL-TERMINADO)( .*)?$/', $l, $m)) $marcas[] = [$m[1], array_values(array_filter(explode(' ', trim($m[2] ?? '')), 'strlen'))];
+        else $otras[] = $l;
+    }
+    return [$marcas, $otras];
+}
+
+function check_W1(): array {
+    $ws = workspace('W1');
+    $args = ['-r', 'barajas paracuellos1', '-s', '100,140,20', '-z', '-f'];
+    $bad = [];
+    $r0 = berta($ws, $args);
+    if (crashed($r0)) return res('ERROR', "run without --progress failed (code {$r0[0]})");
+    if (trim($r0[1]) !== '') $bad[] = 'stdout not empty without --progress';
+    foreach (['1' => 1, '2' => 2] as $j => $procesos) {
+        $r = berta($ws, array_merge($args, ['--progress', '-j', $j]));
+        if (crashed($r)) { $bad[] = "-j $j: run failed (code {$r[0]})"; continue; }
+        [$marcas, $otras] = marcas_progreso($r[1]);
+        if ($otras) $bad[] = "-j $j: stdout lines that are not markers: " . $otras[0];
+        if (($marcas[0] ?? null) !== ['NIVELES', ['3', (string) $procesos]]) $bad[] = "-j $j: first marker is not 'BERTA-NIVELES 3 $procesos'";
+        $empezados = []; $sensores = []; $terminados = [];
+        foreach ($marcas as [$tipo, $v]) {
+            if ($tipo === 'TRABAJANDO') { $empezados[(int) $v[0]] = true; if (isset($v[1])) $sensores[(int) $v[0]][] = $v[1]; }
+            if ($tipo === 'NIVEL-TERMINADO') { if (!isset($empezados[(int) $v[0]])) $bad[] = "-j $j: level {$v[0]} finished before it started"; $terminados[] = (int) $v[0]; }
+        }
+        sort($terminados);
+        if ($terminados !== [100, 120, 140]) $bad[] = "-j $j: finished levels " . implode(',', $terminados) . ' (expected 100,120,140)';
+        foreach ([100, 120, 140] as $fl) {
+            $s = $sensores[$fl] ?? []; sort($s);
+            if ($s !== ['barajas', 'paracuellos1']) $bad[] = "-j $j: FL$fl sensor markers " . implode(',', $s);
+        }
+    }
+    return $bad ? res('OPEN', implode('; ', array_unique($bad)))
+        : res('FIXED', 'BERTA-NIVELES first, every level and sensor started before it finishes, only markers on stdout, with -j 1 and -j 2; nothing without --progress');
+}
+
+function check_W2(): array {
+    global $ROOT;
+    $ws = workspace('W2');
+    $r = berta($ws, ['-l', '--json']);
+    if (crashed($r)) return res('OPEN', "-l --json failed (code {$r[0]})");
+    $lista = json_decode($r[1], true);
+    if (!is_array($lista)) return res('OPEN', '-l --json did not print JSON on stdout');
+    $plano = preg_split('/\s+/', trim(berta($ws, ['-l'])[1]), -1, PREG_SPLIT_NO_EMPTY); sort($plano);
+    $nombres = array_column($lista, 'nombre');
+    if ($nombres !== $plano) return res('OPEN', 'sensors differ from -l: ' . implode(',', array_diff($plano, $nombres) + array_diff($nombres, $plano)) . ' (or not sorted)');
+    $dms = function (string $s): float { preg_match('/(\d+):(\d+):([\d.]+)([NSEW])/', $s, $m); $d = $m[1] + $m[2] / 60 + (float) $m[3] / 3600; return in_array($m[4], ['S', 'W']) ? -$d : $d; };
+    $bad = []; $esperados = [];
+    foreach (glob("$ROOT/spain.tsk/radar_data.rbk/*.rdb") as $f) {
+        $v = []; foreach (file($f, FILE_IGNORE_NEW_LINES) as $l) if (preg_match('/^(\w+): "(.*)"/', trim($l), $m)) $v[$m[1]] = $m[2];
+        $n = basename($f, '.rdb');
+        $esperados[$n] = ['lat' => $dms($v['radarLatitude']), 'lon' => $dms($v['radarLongitude']), 'alcance_nm' => (float) $v['secondaryMaximumRange'], 'cono_grados' => (float) $v['secondaryConeOfSilence'], 'psr' => false];
+        if (str_contains($v['radarType'], 'primary')) $esperados["$n-psr"] = ['alcance_nm' => (float) $v['primaryMaximumRange'], 'cono_grados' => (float) $v['primaryConeOfSilence'], 'psr' => true] + $esperados[$n];
+    }
+    ksort($esperados);
+    if (array_keys($esperados) !== $nombres) $bad[] = 'expected sensors ' . implode(',', array_keys($esperados));
+    foreach ($lista as $s) {
+        $e = $esperados[$s['nombre']] ?? null; if ($e === null) continue;
+        foreach ($e as $k => $v) if (is_float($v) ? abs(($s[$k] ?? NAN) - $v) > 1e-9 : ($s[$k] ?? null) !== $v) $bad[] = "{$s['nombre']}.$k = " . json_encode($s[$k] ?? null) . ' (expected ' . json_encode($v) . ')';
+        if (empty($s['screening_existe']) || !in_array($s['screening_version'] ?? null, [1, 2], true)) $bad[] = "{$s['nombre']}: screening " . json_encode($s['screening'] ?? null) . ' not found or without version';
+        if (!is_file((string) ($s['rdb'] ?? ''))) $bad[] = "{$s['nombre']}: rdb path " . json_encode($s['rdb'] ?? null);
+    }
+    if (berta($ws, ['-r', 'barajas', '-s', '100', '--json'])[0] === 0) $bad[] = '--json without -l or -k was accepted';
+    return $bad ? res('OPEN', implode('; ', array_slice($bad, 0, 6)))
+        : res('FIXED', count($lista) . ' sensors (' . count(array_filter($lista, fn($s) => $s['psr'])) . ' -psr) with the position, range and cone of their .rdb and an existing screening; --json alone is rejected');
+}
+
+function check_W3(): array {
+    $ws = workspace('W3', true);
+    $args = ['-1', '-2', '-r', 'barajas paracuellos1', '-s', '100,104,2', '-z'];
+    $huellas = function (string $dir): array { $o = []; foreach (files_under($dir, '/./') as $f) $o[substr($f, strlen($dir))] = sha1_file($f); ksort($o); return $o; };
+    $r0 = berta($ws, $args);
+    if (crashed($r0)) return res('ERROR', "reference run failed (code {$r0[0]})");
+    $ref = $huellas("$ws/RESULTADOS");
+    rmtree("$ws/RESULTADOS"); rmtree("$ws/cache");
+    $bad = [];
+    $r = berta($ws, array_merge($args, ['--cache-dir', 'otra/cache', '-j', '2']));
+    if (crashed($r)) return res('OPEN', "--cache-dir run failed (code {$r[0]})");
+    if (file_exists("$ws/cache")) $bad[] = './cache was created with --cache-dir';
+    if ($huellas("$ws/RESULTADOS") !== $ref) $bad[] = 'output differs from the run with ./cache';
+    foreach (['barajas', 'paracuellos1'] as $s) foreach ([100, 102, 104] as $fl) if (null === cache_mono("$ws/otra", $s, $fl)) $bad[] = "no mono cache for $s FL$fl under --cache-dir";
+    if (!files_under("$ws/otra/cache/multi", '/\.ser$/')) $bad[] = 'no multi-radar cache under --cache-dir';
+    // dos definiciones de barajas (alcance distinto) con el mismo nombre: cada una con su fichero, y ninguna se
+    // recalcula al volver a ella (rename() de escribirAtomico() cambiaría el inodo)
+    mkdir("$ws/otra/datos/radar_data.rbk", 0775, true);
+    rdb_variant("$ws/spain.tsk/radar_data.rbk/barajas.rdb", "$ws/otra/datos/radar_data.rbk/barajas.rdb", ['secondaryMaximumRange' => '120']);
+    $uno = ['-r', 'barajas', '-s', '100', '-z', '--cache-dir', 'otra/cache'];
+    berta($ws, array_merge($uno, ['-d', 'otra/datos']));
+    $ficheros = glob("$ws/otra/cache/barajas/barajas-FL100-*.json");
+    if (count($ficheros) !== 2) $bad[] = count($ficheros) . ' cache files for two definitions of barajas FL100 (expected 2)';
+    $inodos = array_map('fileinode', $ficheros);
+    berta($ws, $uno); berta($ws, array_merge($uno, ['-d', 'otra/datos'])); clearstatcache();
+    if (array_map(fn($f) => @fileinode($f), $ficheros) !== $inodos) $bad[] = 'switching between the two definitions recomputed a cache';
+    if (berta($ws, array_merge($args, ['--cache-dir']))[0] === 0) $bad[] = '--cache-dir without a directory was accepted';
+    rmtree("$ws/RESULTADOS"); rmtree("$ws/otra");
+    return $bad ? res('OPEN', implode('; ', $bad))
+        : res('FIXED', 'mono and multi caches under --cache-dir with -j 2, same output, no ./cache; two definitions of barajas keep one cache file each and reuse it');
+}
+
+function check_W4(): array {
+    global $ROOT, $TMP;
+    $ws = workspace('W4');
+    $r0 = berta($ws, ['-r', 'barajas', '-s', '100', '-z']);
+    $ref = mono_kml($ws, 'barajas', 100);
+    if (crashed($r0) || null === $ref) return res('ERROR', 'reference run produced no KML');
+    $bad = [];
+    $fuera = "$TMP/W4-fuera"; rmtree($fuera);
+    // (a) .rdb de spain.tsk enlazado desde otro directorio, con su ruta relativa al directorio de BERTA (./spain.tsk/...)
+    mkdir("$fuera/a/radar_data.rbk", 0775, true);
+    symlink(realpath("$ROOT/spain.tsk/radar_data.rbk/barajas.rdb"), "$fuera/a/radar_data.rbk/barajas.rdb");
+    // (b) .rdb copiado, que cita su screening sin ruta, con el screening al lado
+    mkdir("$fuera/b/radar_data.rbk", 0775, true);
+    copy("$ROOT/spain.tsk/radar_data.rbk/barajas.scr", "$fuera/b/radar_data.rbk/barajas.scr");
+    rdb_variant("$ROOT/spain.tsk/radar_data.rbk/barajas.rdb", "$fuera/b/radar_data.rbk/barajas.rdb", ['screening' => 'barajas.scr']);
+    foreach (['a' => 'symlinked .rdb', 'b' => 'copied .rdb with the screening next to it'] as $caso => $texto) {
+        $cwd = "$fuera/cwd-$caso"; mkdir($cwd);
+        $r = berta($cwd, ['-r', 'barajas', '-s', '100', '-z', '-d', "$fuera/$caso"], 900, "$ROOT/main.php");
+        if (crashed($r)) { $bad[] = "$texto: run failed (code {$r[0]})"; continue; }
+        if (mono_kml($cwd, 'barajas', 100) !== $ref) $bad[] = "$texto: KML differs from the reference";
+    }
+    rmtree($fuera);
+    return $bad ? res('OPEN', implode('; ', $bad))
+        : res('FIXED', 'run from another directory, a symlinked .rdb and a copied .rdb citing its screening without a path give the reference KML');
+}
+
+function check_W5(): array {
+    global $ROOT;
+    $ws = workspace('W5');
+    $src = 'spain.tsk/radar_data.rbk/sesolles_EGM96_k.scr';
+    mkdir("$ws/k");
+    $bad = [];
+    $r = berta($ws, ['-k', $src, '--rdb-dir', 'k', '--json']);
+    $j = json_decode($r[1], true);
+    if (crashed($r) || !is_array($j)) return res('OPEN', "-k --rdb-dir --json failed (code {$r[0]}) or printed no JSON");
+    $n = 'exp_le_sesolles';
+    if (($j['nombre'] ?? null) !== $n) $bad[] = 'sensor name ' . json_encode($j['nombre'] ?? null) . " (expected $n, from Site)";
+    if (!is_file("$ws/k/$n.rdb") || !is_file("$ws/k/$n.scr")) $bad[] = "k/$n.rdb and k/$n.scr not written";
+    elseif (sha1_file("$ws/k/$n.scr") !== sha1_file("$ROOT/$src")) $bad[] = 'copied screening differs from the source';
+    elseif (!preg_match('/^screening: "' . $n . '\.scr"$/m', (string) file_get_contents("$ws/k/$n.rdb"))) $bad[] = '.rdb does not cite its screening without a path';
+    if (glob("$ws/*.rdb")) $bad[] = '.rdb written to the current directory with --rdb-dir';
+    $rc = berta($ws, ['-r', $n, '-d', 'k', '-s', '100', '-z']);
+    $kml = mono_kml($ws, $n, 100);
+    if (crashed($rc) || null === $kml || !str_contains($kml, '<Polygon>')) $bad[] = 'the generated sensor does not compute (code ' . $rc[0] . ')';
+    // un obstáculo mal formado a mitad del fichero, y un screening versión 1: error y ningún fichero
+    $lineas = file("$ROOT/$src");
+    $i = intdiv(count($lineas), 2); while (!str_contains($lineas[$i], '|')) $i++;
+    $lineas[$i] = " ( 0.001 | abc )\n";
+    file_put_contents("$ws/roto.scr", implode('', $lineas));
+    foreach (['roto.scr' => 'malformed obstacle', 'spain.tsk/radar_data.rbk/barajas.scr' => 'version 1 screening'] as $f => $texto) {
+        @mkdir("$ws/k2"); foreach (glob("$ws/k2/*") as $g) unlink($g);
+        $rm = berta($ws, ['-k', $f, '--rdb-dir', 'k2']);
+        if ($rm[0] === 0) $bad[] = "$texto accepted";
+        elseif (glob("$ws/k2/*")) $bad[] = "$texto left files in --rdb-dir";
+    }
+    if (berta($ws, ['-r', 'barajas', '-s', '100', '--rdb-dir', 'k'])[0] === 0) $bad[] = '--rdb-dir without -k was accepted';
+    rmtree("$ws/RESULTADOS");
+    return $bad ? res('OPEN', implode('; ', $bad))
+        : res('FIXED', "sensor $n (.rdb citing its .scr copy) written to --rdb-dir with JSON, and it computes; a malformed or version 1 screening is rejected without files");
 }
 
 function check_R1(): array {

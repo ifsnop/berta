@@ -24,6 +24,12 @@ const BERTA_MARCA_NIVEL_TERMINADO = "BERTA-NIVEL-TERMINADO";
  * ("<marca> <fl> <sensor>"): el coordinador la usa en el aviso de espera, sea cual sea la verbosidad del log.
  */
 const BERTA_MARCA_TRABAJANDO = "BERTA-TRABAJANDO";
+/**
+ * Con --progress, el proceso que lanza el usuario escribe por stdout esta marca al empezar, seguida del número de
+ * niveles del barrido y del de procesos ("<marca> <niveles> <procesos>"), y después las dos marcas anteriores de
+ * todos los niveles, con o sin -j. Es lo que usan otros programas (berta-web) para seguir el progreso.
+ */
+const BERTA_MARCA_NIVELES = "BERTA-NIVELES";
 /** Memoria aproximada de un proceso por cada radar (multiradar con 10 radares: unos 560 MB), para -j auto. */
 const BERTA_MEMORIA_POR_RADAR = 60 * 1024 * 1024;
 /** Con --agl, además: el perfil de terreno de cada radar (unos 300 MB con 720 acimuts y 250 NM)... */
@@ -152,6 +158,7 @@ function argumentosTrabajador(array $config, int $min, int $max, int $paso, int 
     if ($config['agl']) array_push($args, '--agl', '--dted', (string) $config['dted']);
     if ($config['disable-kmz']) $args[] = '-z';
     array_push($args, '-O', $config['path']['resultados']);
+    array_push($args, '--cache-dir', directorioCache());
     if ($config['altitud-minima'] >= 1) $args[] = "--min-altitude={$config['altitud-minima']}";
     // la misma verbosidad del log: cada proceso filtra sus mensajes y el coordinador los reenvía tal cual
     $verbosidad = array(BERTA_LOG_SILENCIOSO => '-q', BERTA_LOG_DETALLE => '-v', BERTA_LOG_DEPURACION => '-vv');
@@ -172,6 +179,7 @@ function etiquetarLinea(string $linea, string $etiqueta): string
 /**
  * Progreso de un barrido: tiempo transcurrido y restante (como mucho una línea cada BERTA_PROGRESO_SEGUNDOS)
  * y resumen final. En un proceso de -j sólo escribe la marca de nivel terminado; el coordinador lleva la cuenta.
+ * Con --progress ($marcas), el proceso principal escribe además las marcas por stdout (ver BERTA_MARCA_NIVELES).
  */
 final class ProgresoNiveles
 {
@@ -179,15 +187,30 @@ final class ProgresoNiveles
     private float $ultimaLinea = 0.0;
     private int $hechos = 0;
 
-    public function __construct(private int $total, private int $procesos = 1, private ?string $trabajador = null)
+    public function __construct(private int $total, private int $procesos = 1, private ?string $trabajador = null,
+        private bool $marcas = false)
     {
         $this->inicio = microtime(true);
+        if ($this->marcas && null === $this->trabajador) {
+            $this->marca(BERTA_MARCA_NIVELES . " {$this->total} {$this->procesos}");
+        }
     }
 
-    /** En un proceso de -j, avisa al coordinador del nivel (y sensor) que empieza a calcular. */
+    /**
+     * Escribe una marca por stdout. Si nadie la lee (han matado al coordinador o al programa que lanzó BERTA con
+     * --progress), no tiene sentido seguir calculando.
+     */
+    private function marca(string $linea): void
+    {
+        if (false === @fwrite(STDOUT, $linea . PHP_EOL) || !@fflush(STDOUT)) {
+            exit(-1);
+        }
+    }
+
+    /** En un proceso de -j (o con --progress), avisa del nivel (y sensor) que empieza a calcular. */
     public function trabajando(int $fl, ?string $sensor = null): void
     {
-        if (null !== $this->trabajador) {
+        if (null !== $this->trabajador || $this->marcas) {
             @fwrite(STDOUT, BERTA_MARCA_TRABAJANDO . " {$fl}" . (null === $sensor ? "" : " {$sensor}") . PHP_EOL);
             @fflush(STDOUT);
         }
@@ -195,11 +218,10 @@ final class ProgresoNiveles
 
     public function terminado(int $fl): void
     {
+        if (null !== $this->trabajador || $this->marcas) {
+            $this->marca(BERTA_MARCA_NIVEL_TERMINADO . " {$fl}");
+        }
         if (null !== $this->trabajador) {
-            // si el coordinador ya no está (lo han matado), no tiene sentido seguir calculando
-            if (false === @fwrite(STDOUT, BERTA_MARCA_NIVEL_TERMINADO . " {$fl}" . PHP_EOL) || !@fflush(STDOUT)) {
-                exit(-1);
-            }
             return;
         }
         $this->hechos++;
@@ -242,7 +264,7 @@ function ejecutarEnParalelo(array $config, string $script, int $n): int
     $fl = $config['fl'];
     $total = numeroNiveles($fl);
     logger(NivelLog::Info, "Calculando {$total} niveles en {$n} procesos (-j {$n})");
-    $progreso = new ProgresoNiveles($total, $n);
+    $progreso = new ProgresoNiveles($total, $n, null, $config['progreso']);
 
     $procesos = array();
     $duenoPipe = array(); // id del recurso del pipe => [proceso, descriptor]
@@ -288,9 +310,10 @@ function ejecutarEnParalelo(array $config, string $script, int $n): int
             $ultimoNivelTerminado = microtime(true);
             $progreso->terminado((int) $m[1]);
         } elseif (1 == $d && preg_match('/^' . BERTA_MARCA_TRABAJANDO . ' (\d+)(?: (\S+))?$/', $linea, $m)) {
-            // qué está haciendo cada proceso, para el aviso de espera
+            // qué está haciendo cada proceso, para el aviso de espera (y, con --progress, para quien lanzó BERTA)
             $procesos[$k]['nivel'] = (int) $m[1];
             $procesos[$k]['sensor'] = $m[2] ?? null;
+            $progreso->trabajando((int) $m[1], $m[2] ?? null);
         } elseif (1 == $d) {
             fwrite(STDOUT, $linea . PHP_EOL);
         } else {
