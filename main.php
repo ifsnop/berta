@@ -304,8 +304,8 @@ function printHelp()
         ),
         'Niveles y cálculo' => array(
             ['-s, --steps FL|min,max,paso', 'Un nivel de vuelo o un barrido (por defecto 1,400,1). Con --agl, pies sobre el terreno (obligatorio).'],
-            ['-1, --monoradar', 'Cobertura de cada radar (por defecto).'],
-            ['-2, --multiradar', 'Cobertura conjunta de los radares de -r.'],
+            ['-1, --monoradar', 'Cobertura de cada radar (por defecto, si no se da -2).'],
+            ['-2, --multiradar', 'Cobertura conjunta de los radares de -r. Sin -1, no escribe la de cada radar.'],
             ['-u, --unica', 'Con -2, añade una capa única con todas juntas.'],
             ['-c, --cone', 'Resta el cono de silencio definido en el .rdb.'],
             ['    --agl', 'Alturas sobre el terreno: -s en pies AGL y KML relativeToGround. Solo screenings versión 2; no con --geopotential ni --min-altitude.'],
@@ -389,6 +389,7 @@ function programaPrincipal(array $config)
         exit(-1);
     }
     nivelLog($nivel);
+    $monoPedida = false;
     foreach ($options as $key => $value) {
         switch ($key) {
             case 'q':
@@ -493,6 +494,7 @@ function programaPrincipal(array $config)
             case '1':
             case 'monoradar':
                 $config['mode']['monoradar'] = true;
+                $monoPedida = true; // con -2, la monoradar sólo se escribe si se pide (ver tras el bucle)
                 logger(NivelLog::Detalle, "Modo *monoradar* activado");
                 break;
             case '2':
@@ -594,6 +596,12 @@ function programaPrincipal(array $config)
         }
     }
 
+    // la monoradar es el modo por defecto, pero con -2 (o -u) sólo se escribe si se pide también -1: sus coberturas
+    // se calculan igual, porque son la entrada de la multiradar, pero no hay KMZ en MONO/ ni carpeta monoradar
+    if (!$monoPedida && (!empty($config['mode']['multiradar']) || !empty($config['mode']['multiradar_unica']))) {
+        $config['mode']['monoradar'] = false;
+        logger(NivelLog::Detalle, "Con -2 y sin -1 no se escribe la monoradar");
+    }
     if (null !== $config['rdb-dir'] && null === $config['screening-file']) {
         logger(NivelLog::Error, "--rdb-dir sólo se usa con -k (--screening-file)");
         exit(-1);
@@ -893,7 +901,7 @@ function programaPrincipal(array $config)
                 }
 
             }
-            $kml_mono = KML_create_folder('monoradar', $kml_mono);
+            $kml_mono = ("" === $kml_mono) ? "" : KML_create_folder('monoradar', $kml_mono);
             // leyenda de colores por grado de cobertura, sólo dentro del KMZ; con -u sólo hay la unión y no hace falta
             $kml_leyenda = "";
             $adjuntos = array();

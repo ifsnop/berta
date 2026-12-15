@@ -86,6 +86,7 @@ $ITEMS = [
     ['W3', 'Web support', '--cache-dir DIR (mono and multi, also with -j); two definitions of a sensor with the same name keep separate caches', 'directorioCache(), ficheroCacheMono()', 'check_W3', false],
     ['W4', 'Web support', 'Relative screening path found next to the .rdb (copied or symlinked) when BERTA runs from another directory', 'resolverScreening()', 'check_W4', false],
     ['W5', 'Web support', '-k --rdb-dir DIR [--json]: whole v2 screening validated, sensor (.rdb + .scr) written to DIR; malformed or v1 rejected without files', 'crearRdbFromScreeningV2()', 'check_W5', false],
+    ['W6', 'Web support', '-2 without -1 writes no single-radar output (no MONO/, no monoradar folder); -1 -2 and the default still do', 'mode monoradar', 'check_W6', false],
     ['R1', 'Regression', 'Coverage matches the PREDICT reference GeoTIFFs (tests/predict/cases.json)', 'tests/predict_geotiff_compare.php', 'check_R1', false],
     ['Q1', 'Open question', 'What are the PREDICT screening points? (decides E4) — answered', 'manual', 'check_Q', false],
     ['Q2', 'Open question', 'Which Earth radius and distances does PREDICT use? (decides P2) — answered', 'manual', 'check_Q', false],
@@ -854,7 +855,7 @@ function check_O9(): array {
     // mínimo de referencia sale sólo de los KML monoradar de cada nivel (el primero en el que algún radar cubre el
     // punto) y debe ser la banda del mapa del conjunto que contiene el punto; ningún punto en dos bandas.
     $sens = ['barajas', 'paracuellos1', 'valladolid'];
-    $args = ['-2', '-r', implode(' ', $sens), '-s', '10,400,30', '-z', '--min-altitude'];
+    $args = ['-1', '-2', '-r', implode(' ', $sens), '-s', '10,400,30', '-z', '--min-altitude'];
     $ws = workspace('O9');
     $r1 = berta($ws, array_merge($args, ['-j', '1']));
     $sha = fn(string $d): array => array_map('sha1_file', array_combine(array_map(fn($f) => substr($f, strlen($d)), $l = files_under($d, '/./')), $l));
@@ -1341,6 +1342,32 @@ function check_W5(): array {
     rmtree("$ws/RESULTADOS");
     return $bad ? res('OPEN', implode('; ', $bad))
         : res('FIXED', "sensor $n (.rdb citing its .scr copy) written to --rdb-dir with JSON, and it computes; a malformed or version 1 screening is rejected without files");
+}
+
+function check_W6(): array {
+    $ws = workspace('W6');
+    $bad = [];
+    $casos = [
+        '-2' => [['-2'], false, true],
+        '-1 -2' => [['-1', '-2'], true, true],
+        'default (no -1/-2)' => [[], true, false],
+    ];
+    foreach ($casos as $texto => [$modo, $conMono, $conMulti]) {
+        rmtree("$ws/RESULTADOS");
+        $r = berta($ws, array_merge($modo, ['-r', 'barajas paracuellos1', '-s', '100', '-z']));
+        if (crashed($r)) { $bad[] = "$texto: run failed (code {$r[0]})"; continue; }
+        $mono = files_under("$ws/RESULTADOS/MONO", '/\.kml$/');
+        $multi = multi_kml($ws, 100);
+        if ($conMono !== (bool) $mono) $bad[] = "$texto: " . count($mono) . ' single-radar KML';
+        if ($conMulti !== (null !== $multi)) $bad[] = "$texto: multi-radar KML " . (null === $multi ? 'missing' : 'written');
+        if (null !== $multi && $conMono !== str_contains($multi, '<name>monoradar</name>')) $bad[] = "$texto: monoradar folder " . ($conMono ? 'missing' : 'present') . ' in the multi-radar KML';
+    }
+    rmtree("$ws/RESULTADOS");
+    $r = berta($ws, ['-2', '-r', 'barajas paracuellos1', '-s', '100,120,20', '-z', '-j', '2']);
+    if (crashed($r) || is_dir("$ws/RESULTADOS/MONO")) $bad[] = '-2 -j 2: single-radar output written';
+    rmtree("$ws/RESULTADOS");
+    return $bad ? res('OPEN', implode('; ', $bad))
+        : res('FIXED', '-2 alone: multi-radar KML without monoradar folder and no MONO/ (also with -j 2); -1 -2: both; no option: single-radar only');
 }
 
 function check_R1(): array {
