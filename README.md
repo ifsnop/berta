@@ -37,6 +37,14 @@ BERTA
 Google Earth / QGIS / ArcGIS
 ```
 
+Multi-radar coverage of eight radars at FL100, coloured by how many radars cover each point:
+
+```
+php main.php -2 -r "alcolea barajas canchoblanco erillas monflorite sesolles valdespina valladolid" -s 100
+```
+
+![Multi-radar coverage at FL100, by number of radars](docs/multiradar-coverage.png)
+
 ## Minimum Coverage Altitude Map
 
 With a flight-level sweep, `--min-altitude[=K]` writes a single map where every point is coloured by the **lowest level of the sweep at which it has coverage**. It is the vector equivalent of PREDICT's minimum visible heights.
@@ -49,11 +57,14 @@ php main.php -2 -r "barajas paracuellos1 valladolid" -s 10,400,10 --min-altitude
 * One band per level of the sweep: the step of `-s` sets the resolution. Each band's description gives its area and the area covered up to that level.
 * The colour legend is included in KMZ output.
 
+![Minimum coverage altitude map of barajas, paracuellos1 and valladolid](docs/min-altitude-map.png)
+
 `--palette` chooses the colours, from the lowest level (left) to the highest (right). All are published, widely used colour maps: viridis, plasma, inferno, magma and cividis (matplotlib), turbo (Google), thermal (cmocean), rdylbu and spectral (ColorBrewer, temperature scales), coolwarm (Moreland) and cubehelix (Green).
 
 ![Palettes available with --palette](docs/min-altitude-palettes.png)
 
-The sheet is generated with `php tests/measurements/palette_sheet.php`.
+The sheet is generated with `php tests/measurements/palette_sheet.php`. The two maps are drawn from the KMZ of the
+commands above, legend included, by `php tests/measurements/readme_maps.php` (basemap: Natural Earth).
 
 ## Geopotential Flight Levels (experimental)
 
