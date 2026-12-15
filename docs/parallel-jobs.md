@@ -104,6 +104,11 @@ A worker writes one line per event, always, whatever the log level:
 
 Any other stdout line is copied to the coordinator's stdout as it is.
 
+With `--progress`, the process the user started (with or without `-j`) also writes these markers to its own
+stdout, for other programs such as berta-web. It starts with `BERTA-NIVELES <levels> <processes>`, then
+relays every `BERTA-TRABAJANDO` and `BERTA-NIVEL-TERMINADO` line. With `-j`, the starts of several levels are
+interleaved. The workers themselves are not given `--progress`: they always write the markers.
+
 The markers are the only interface between the processes. The coordinator does not depend on log text,
 which changes with `-q`/`-v` and with wording. Until commit b353dc4 (log levels), the wait notice parsed `V>` log lines
 and said "arrancando" (starting) even when a worker was busy, because its regular expression no longer

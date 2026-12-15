@@ -144,6 +144,10 @@ function parseRBKFile(string $radar_rbk_file, string $name, string $sassc_id = "
 	$radar[$name] = array_merge($radar[$name], $values);
 	$radar[$name]['fecha_modificado'] = $fechaUltimaModificacion;
 	$radar[$name]['fichero_rdb'] = $radar_rbk_file; // para la firma de la caché monoradar
+	// la ruta del screening puede ser relativa al .rdb o al directorio actual (ver resolverScreening())
+	if (isset($radar[$name]['screening'])) {
+		$radar[$name]['screening'] = resolverScreening($radar[$name]['screening'], $radar_rbk_file);
+	}
 	$radar[$name]['coneOfSilence'] = doubleval($radar[$name]['secondaryConeOfSilence']);
 
 	// si en el fichero se definen dos radares (PSR y SSR, hay que devolver dos radares, no uno!)
@@ -158,4 +162,56 @@ function parseRBKFile(string $radar_rbk_file, string $name, string $sassc_id = "
         logger(NivelLog::Detalle, "El radar {$name} no tiene coordenadas definidas, se ignora");
     }
     return $radar;
+}
+
+/**
+ * Versión del formato de un screening según su cabecera: 2 si el segundo registro es "Version 2", 1 si no, y null
+ * si no se puede leer. Sólo lee el principio del fichero.
+ */
+function versionScreening(string $fichero): ?int
+{
+	if (!is_file($fichero) || false === ($f = @fopen($fichero, 'r'))) {
+		return null;
+	}
+	$registros = array();
+	while (count($registros) < 2 && false !== ($linea = fgets($f, 4096))) {
+		if ("" !== trim($linea)) {
+			$registros[] = trim($linea);
+		}
+	}
+	fclose($f);
+	return (2 == count($registros) && "Version 2" === $registros[1]) ? 2 : 1;
+}
+
+/**
+ * Datos de los sensores de getRadars() para -l --json, ordenados por nombre. Un radar con primario da dos
+ * sensores (<nombre> y <nombre>-psr), como en el cálculo. El alcance es el que usará el cálculo sin -m: el
+ * primario para los -psr y el secundario para el resto, en NM.
+ *
+ * @return list<array<string, mixed>>
+ */
+function listaSensoresJson(array $radares): array
+{
+	ksort($radares);
+	$lista = array();
+	foreach ($radares as $nombre => $r) {
+		$psr = str_ends_with((string) $nombre, "-psr");
+		$screening = (string) ($r['screening'] ?? "");
+		$lista[] = array(
+			'nombre' => (string) $nombre,
+			'identificador' => $r['radarIdentifier'] ?? null,
+			'tipo' => $r['radarType'] ?? null,
+			'psr' => $psr,
+			'lat' => (float) $r['lat'],
+			'lon' => (float) $r['lon'],
+			'altitud_terreno_m' => isset($r['radarGroundAltitude']) ? (float) $r['radarGroundAltitude'] : null,
+			'alcance_nm' => (float) ($psr ? ($r['primaryMaximumRange'] ?? 0) : ($r['secondaryMaximumRange'] ?? 0)),
+			'cono_grados' => (float) ($r['coneOfSilence'] ?? 0),
+			'rdb' => $r['fichero_rdb'],
+			'screening' => $screening,
+			'screening_existe' => "" !== $screening && is_file($screening),
+			'screening_version' => ("" !== $screening) ? versionScreening($screening) : null,
+		);
+	}
+	return $lista;
 }

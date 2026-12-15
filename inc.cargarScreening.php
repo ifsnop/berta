@@ -39,15 +39,37 @@ TerrainHeight 1661.2135000000321
 */
 
 
-function crearRdbFromScreeningV2(string $filepath) {
+/**
+ * Nombre de sensor para el campo Site de un screening: en minúsculas, con los espacios como "_" y sin caracteres
+ * que no valgan en un nombre de fichero (se sustituyen por "_"). No puede empezar por "%" ni por "." (getRadars()
+ * se salta esos .rdb).
+ */
+function nombreSensorScreening(string $site): string
+{
+	$nombre = strtolower(preg_replace('/\s+/', '_', trim($site)));
+	$nombre = (string) preg_replace('/[^a-z0-9_.-]/', '_', $nombre);
+	return ltrim($nombre, '.');
+}
 
+/**
+ * -k: comprueba un screening versión 2 entero (los errores de formato paran con un mensaje claro, igual que al
+ * calcular) y genera el .rdb del sensor, con el nombre que viene en su campo Site.
+ *
+ * Sin $directorio, el .rdb se escribe en el directorio actual y su línea screening: cita el fichero tal y como se
+ * pasó. Con $directorio (--rdb-dir), se dejan allí <nombre>.rdb y una copia del screening, <nombre>.scr, y el .rdb
+ * lo cita sin ruta: el sensor queda completo en ese directorio (ver resolverScreening()). Los ficheros se escriben
+ * de forma atómica y sustituyen a los que hubiera con el mismo nombre. Con $json, escribe por stdout los datos del
+ * sensor generado. Termina el programa.
+ */
+function crearRdbFromScreeningV2(string $filepath, ?string $directorio = null, bool $json = false): never
+{
     if (false === ($contenidoFichero = @file($filepath, FILE_SKIP_EMPTY_LINES | FILE_IGNORE_NEW_LINES))) {
 	logger(NivelLog::Error, "No ha sido posible leer el fichero: >" . $filepath . "<");
 	exit(-1);
     }
 
-    if ("Version 2" != trim($contenidoFichero[1])) {
-	logger(NivelLog::Error, "Solo válido para screenings v2");
+    if (count($contenidoFichero) < 11 || "Version 2" != trim($contenidoFichero[1])) {
+	logger(NivelLog::Error, "Solo válido para screenings v2: >{$filepath}< no tiene la cabecera 'Version 2'");
 	exit(-1);
     }
 
@@ -66,10 +88,32 @@ function crearRdbFromScreeningV2(string $filepath) {
 	'totalAzimuths' => (int) trim($contenidoFichero[10]),
 	'method'   	=> false,
     );
+    if (0 !== strpos(trim($contenidoFichero[0]), 'Site ')) {
+	errorScreening($filepath, $contenidoFichero, 0, "se esperaba la línea 'Site <nombre>' de la cabecera versión 2");
+    }
+    $screening['name'] = nombreSensorScreening($screening['site']);
+    if ("" === $screening['name']) {
+	errorScreening($filepath, $contenidoFichero, 0, "el campo Site no da un nombre de sensor válido");
+    }
+    if ($screening['range'] <= 0) {
+	errorScreening($filepath, $contenidoFichero, 8, "el alcance (Range) debe ser mayor que 0 NM");
+    }
+
+    // el fichero entero, como al calcular: cabecera (M7) y todos los acimuts y obstáculos (M6a)
+    cargarDatosTerreno(array('radar' => $screening['name'], 'screening' => $filepath, 'secondaryMaximumRange' => $screening['range']));
 
     logger(NivelLog::Depuracion, "Generando .rdb asociado");
     [$lat, $lon] = DECtoDMS($screening['latitude'], $screening['longitude']);
-    $screening['name'] = strtolower(preg_replace('/\s+/', '_', $screening['site']));
+    if (null === $directorio) {
+	$rutaRdb = $screening['name'] . ".rdb";
+	$rutaScr = $filepath;
+	$citaScr = $filepath;
+    } else {
+	$base = rtrim($directorio, "/\\") . DIRECTORY_SEPARATOR;
+	$rutaRdb = $base . $screening['name'] . ".rdb";
+	$rutaScr = $base . $screening['name'] . ".scr";
+	$citaScr = $screening['name'] . ".scr";
+    }
     $content = "radarIdentifier: \"{$screening['name']}\"
 radarLatitude: \"{$lat}\"
 radarLongitude: \"{$lon}\"
@@ -77,7 +121,7 @@ radarGroundAltitude: \"{$screening['terrainHeight']}\"
 radarType: \"ModeS\"
 antennaType: \"single\"
 radarRevolutionTime: \"-1\"
-screening: \"{$filepath}\"
+screening: \"{$citaScr}\"
 surveillanceMap: \"\"
 nodeNumber: \"\"
 interrogationMode: \"Single Interrogation mode\"
@@ -104,11 +148,36 @@ appl: \"-1\"
 comments: \"RADAR: \"
 ";
 
-    file_put_contents($screening['name'] . ".rdb", $content);
+    // primero el screening y después el .rdb que lo cita: quien lea el directorio nunca ve un .rdb sin su screening
+    if ($rutaScr !== $filepath && realpath($filepath) !== realpath($rutaScr)) {
+	$datos = @file_get_contents($filepath);
+	if (false === $datos || !escribirAtomico($rutaScr, $datos)) {
+	    logger(NivelLog::Error, "No se pudo copiar el screening a >{$rutaScr}<");
+	    exit(-1);
+	}
+    }
+    if (!escribirAtomico($rutaRdb, $content)) {
+	logger(NivelLog::Error, "No se pudo escribir >{$rutaRdb}<");
+	exit(-1);
+    }
+    logger(NivelLog::Salida, "Generado fichero >{$rutaRdb}<");
 
-    logger(NivelLog::Salida, "Generado fichero >{$screening['name']}.rdb<");
+    if ($json) {
+	print json_encode(array(
+	    'nombre' => $screening['name'],
+	    'site' => $screening['site'],
+	    'rdb' => $rutaRdb,
+	    'screening' => $rutaScr,
+	    'lat' => $screening['latitude'],
+	    'lon' => $screening['longitude'],
+	    'altitud_terreno_m' => $screening['terrainHeight'],
+	    'altura_torre_m' => $screening['towerHeight'],
+	    'alcance_nm' => $screening['range'],
+	    'k_factor' => $screening['k-factor'],
+	    'acimuts' => $screening['totalAzimuths'],
+	), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . PHP_EOL;
+    }
     exit(0);
-
 }
 
 /**

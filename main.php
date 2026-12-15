@@ -69,7 +69,7 @@ $config = array(
         'resultados' => "." . DIRECTORY_SEPARATOR . "RESULTADOS" . DIRECTORY_SEPARATOR, // -O cambia este y los dos siguientes
         'resultados_mono' => "." . DIRECTORY_SEPARATOR . "RESULTADOS" . DIRECTORY_SEPARATOR . "MONO" . DIRECTORY_SEPARATOR,
         'resultados_multi' => "." . DIRECTORY_SEPARATOR . "RESULTADOS" . DIRECTORY_SEPARATOR . "MULTI" . DIRECTORY_SEPARATOR,
-        'cache' => "." . DIRECTORY_SEPARATOR . "cache" . DIRECTORY_SEPARATOR, // la caché no es salida: no cambia con -O
+        'cache' => "." . DIRECTORY_SEPARATOR . "cache" . DIRECTORY_SEPARATOR, // la caché no es salida: no cambia con -O (--cache-dir sí)
     ),
     'mode' => array('monoradar' => true, 'multiradar' => false, 'multiradar_unica' => false, 'list' => false), // monoradar, multiradar
     'disable-kmz' => false,
@@ -77,6 +77,10 @@ $config = array(
     'trabajador' => null, // "k/N" cuando este proceso es uno de los de -j (opción interna --trabajador)
     'altitud-minima' => 0, // K >= 1: mapa de altitud mínima de cobertura con al menos K radares (0 = no se genera)
     'paleta' => BERTA_ALTMIN_PALETA_DEFECTO, // colores del mapa de altitud mínima (--palette)
+    'progreso' => false, // --progress: marcas de progreso por stdout para otros programas (ver BERTA_MARCA_NIVELES)
+    'json' => false, // --json: -l y -k escriben JSON por stdout
+    'screening-file' => null, // -k: screening v2 del que generar un .rdb (se hace tras leer todas las opciones)
+    'rdb-dir' => null, // --rdb-dir: con -k, directorio donde dejar el .rdb y una copia del screening
 );
 
 relanzarConJit();
@@ -294,12 +298,14 @@ function printHelp()
             ['-l, --list', 'Lista los radares disponibles.'],
             ['-d, --radar-data DIR', 'Directorio de la base de radares, con radar_data.rbk dentro (por defecto ./spain.tsk).'],
             ['-m, --max-range NM', 'Alcance máximo en NM, en vez del del .rdb.'],
-            ['-k, --screening-file F', 'Genera el .rdb de un screening versión 2 y termina.'],
+            ['-k, --screening-file F', 'Comprueba un screening versión 2, genera su .rdb y termina.'],
+            ['    --rdb-dir DIR', 'Con -k: deja en DIR el .rdb y una copia del screening (<nombre>.rdb y <nombre>.scr).'],
+            ['    --json', 'Con -l o -k: escribe por stdout los datos de los sensores en JSON.'],
         ),
         'Niveles y cálculo' => array(
             ['-s, --steps FL|min,max,paso', 'Un nivel de vuelo o un barrido (por defecto 1,400,1). Con --agl, pies sobre el terreno (obligatorio).'],
-            ['-1, --monoradar', 'Cobertura de cada radar (por defecto).'],
-            ['-2, --multiradar', 'Cobertura conjunta de los radares de -r.'],
+            ['-1, --monoradar', 'Cobertura de cada radar (por defecto, si no se da -2).'],
+            ['-2, --multiradar', 'Cobertura conjunta de los radares de -r. Sin -1, no escribe la de cada radar.'],
             ['-u, --unica', 'Con -2, añade una capa única con todas juntas.'],
             ['-c, --cone', 'Resta el cono de silencio definido en el .rdb.'],
             ['    --agl', 'Alturas sobre el terreno: -s en pies AGL y KML relativeToGround. Solo screenings versión 2; no con --geopotential ni --min-altitude.'],
@@ -315,6 +321,8 @@ function printHelp()
             ['-O, --output-dir DIR', 'Directorio de salida, con MONO/ y MULTI/ dentro (por defecto ./RESULTADOS).'],
             ['-z, --disable-kmz', 'Escribe KML en vez de KMZ.'],
             ['-f, --force', 'Ignora la caché y recalcula.'],
+            ['    --cache-dir DIR', 'Directorio de la caché (por defecto ./cache).'],
+            ['    --progress', 'Marcas de progreso por stdout (BERTA-NIVELES, BERTA-TRABAJANDO, BERTA-NIVEL-TERMINADO), para otros programas.'],
             ['-j, --jobs N|auto', 'Calcula N niveles a la vez, en N procesos; auto según núcleos y memoria (por defecto 1).'],
             ['-q, --quiet', 'Sólo muestra los errores.'],
             ['-v, --verbose', 'Muestra el detalle de cada radar, nivel y fichero; -vv, también la depuración.'],
@@ -356,7 +364,8 @@ function programaPrincipal(array $config)
     $shortopts .= "O:"; // directorio de salida
     $shortopts .= "q"; // sólo errores en el log
     $shortopts .= "v"; // más detalle en el log (-vv: depuración)
-    $longopts = array("radar-list:", "max-range:", "monoradar", "multiradar", "unica", "force", "list", "radar-data:", "help", "steps:", "cone", "disable-kmz", "screening-file:", "jobs:", "trabajador:", "output-dir:", "min-altitude::", "palette:", "geopotential", "agl", "dted:", "quiet", "verbose");
+    $longopts = array("radar-list:", "max-range:", "monoradar", "multiradar", "unica", "force", "list", "radar-data:", "help", "steps:", "cone", "disable-kmz", "screening-file:", "jobs:", "trabajador:", "output-dir:", "min-altitude::", "palette:", "geopotential", "agl", "dted:", "quiet", "verbose",
+        "progress", "json", "cache-dir:", "rdb-dir:");
     // getopt() ignora en silencio las opciones que no conoce y deja de leer en el primer argumento suelto (por
     // ejemplo "-r barajas paracuellos1" sin comillas también descartaba todo lo que venía detrás): se revisa antes
     $problemas = problemasArgumentos(array_slice($_SERVER['argv'] ?? array(), 1), $shortopts, $longopts);
@@ -380,6 +389,7 @@ function programaPrincipal(array $config)
         exit(-1);
     }
     nivelLog($nivel);
+    $monoPedida = false;
     foreach ($options as $key => $value) {
         switch ($key) {
             case 'q':
@@ -394,7 +404,7 @@ function programaPrincipal(array $config)
 	    case 'screening-file':
 	    case 'k':
 		if (is_string($value) && is_file($value)) {
-		    crearRdbFromScreeningV2($value);
+		    $config['screening-file'] = $value; // tras leer el resto de opciones (--rdb-dir, --json)
 		} else {
 		    logger(NivelLog::Error, "Se necesita un fichero para procesar su screening y generar un rdb asociado.");
 		    exit(-1);
@@ -484,6 +494,7 @@ function programaPrincipal(array $config)
             case '1':
             case 'monoradar':
                 $config['mode']['monoradar'] = true;
+                $monoPedida = true; // con -2, la monoradar sólo se escribe si se pide (ver tras el bucle)
                 logger(NivelLog::Detalle, "Modo *monoradar* activado");
                 break;
             case '2':
@@ -547,6 +558,31 @@ function programaPrincipal(array $config)
                 }
                 $config['paleta'] = strtolower($value);
                 break;
+            case 'progress':
+                $config['progreso'] = true;
+                break;
+            case 'json':
+                $config['json'] = true;
+                break;
+            case 'cache-dir':
+                if (!is_string($value) || "" === trim($value)) {
+                    logger(NivelLog::Error, "--cache-dir necesita un único directorio");
+                    exit(-1);
+                }
+                if (file_exists($value) && !is_dir($value)) {
+                    logger(NivelLog::Error, "La caché >{$value}< existe y no es un directorio");
+                    exit(-1);
+                }
+                $config['path']['cache'] = directorioCache($value);
+                logger(NivelLog::Detalle, "Directorio de caché >{$config['path']['cache']}<");
+                break;
+            case 'rdb-dir':
+                if (!is_string($value) || !is_dir($value)) {
+                    logger(NivelLog::Error, "--rdb-dir necesita un directorio que exista (una sola vez)");
+                    exit(-1);
+                }
+                $config['rdb-dir'] = $value;
+                break;
             case 'trabajador': // interna: este proceso es el k de N lanzados por -j
                 if (!is_string($value) || !preg_match('#^\d+/\d+$#', $value)) {
                     logger(NivelLog::Error, "--trabajador necesita k/N");
@@ -558,6 +594,24 @@ function programaPrincipal(array $config)
                 logger(NivelLog::Error, "Parámetro no esperado: $key");
                 exit(-1);
         }
+    }
+
+    // la monoradar es el modo por defecto, pero con -2 (o -u) sólo se escribe si se pide también -1: sus coberturas
+    // se calculan igual, porque son la entrada de la multiradar, pero no hay KMZ en MONO/ ni carpeta monoradar
+    if (!$monoPedida && (!empty($config['mode']['multiradar']) || !empty($config['mode']['multiradar_unica']))) {
+        $config['mode']['monoradar'] = false;
+        logger(NivelLog::Detalle, "Con -2 y sin -1 no se escribe la monoradar");
+    }
+    if (null !== $config['rdb-dir'] && null === $config['screening-file']) {
+        logger(NivelLog::Error, "--rdb-dir sólo se usa con -k (--screening-file)");
+        exit(-1);
+    }
+    if ($config['json'] && null === $config['screening-file'] && !$config['mode']['list']) {
+        logger(NivelLog::Error, "--json sólo se usa con -l (--list) o con -k (--screening-file)");
+        exit(-1);
+    }
+    if (null !== $config['screening-file']) {
+        crearRdbFromScreeningV2($config['screening-file'], $config['rdb-dir'], $config['json']); // termina
     }
 
     usarAlturaGeopotencial($config['geopotencial']); // antes de cualquier cálculo o KML
@@ -608,7 +662,11 @@ function programaPrincipal(array $config)
     logger(NivelLog::Detalle, "Información de radares procesada (" . round(microtime(true) - $timer, 3) . "s)");
     if ($config['mode']['list']) {
         logger(NivelLog::Detalle, "Listado de radares configurados:");
-        print implode(" ", array_keys($infoCoral)) . PHP_EOL;
+        if ($config['json']) {
+            print json_encode(listaSensoresJson($infoCoral), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . PHP_EOL;
+        } else {
+            print implode(" ", array_keys($infoCoral)) . PHP_EOL;
+        }
         exit(0);
     }
 
@@ -627,9 +685,9 @@ function programaPrincipal(array $config)
         }
     }
 
-    if (!file_exists($config['path']['cache']) && !is_dir($config['path']['cache'])) {
-        logger(NivelLog::Detalle, "Creando carpeta de caché >" . $config['path']['cache'] . "<");
-        @mkdir($config['path']['cache'], 0755, true);
+    if (!file_exists(directorioCache()) && !is_dir(directorioCache())) {
+        logger(NivelLog::Detalle, "Creando carpeta de caché >" . directorioCache() . "<");
+        @mkdir(directorioCache(), 0755, true);
     }
 
     $coberturas = array(); // array con las coberturas
@@ -667,7 +725,7 @@ function programaPrincipal(array $config)
         exit(0 === $codigo ? 0 : -1);
     }
 
-    $progreso = new ProgresoNiveles($niveles, 1, $config['trabajador']);
+    $progreso = new ProgresoNiveles($niveles, 1, $config['trabajador'], $config['progreso']);
     $nivelAnterior = null; // el nivel anterior se da por terminado al empezar el siguiente: el cuerpo tiene varios continue
     for ($fl = $config['fl']['min']; $fl <= $config['fl']['max']; $fl += $config['fl']['step']) {
         if (null !== $nivelAnterior) {
@@ -681,13 +739,12 @@ function programaPrincipal(array $config)
             logger(NivelLog::Detalle, "Generando sensor {$sensor}");
             $progreso->trabajando($fl, $sensor);
             $coberturas[$sensor]['polygons'] = false;
-            // un fichero por sensor, nivel, cálculo del cono y convención de altura: con y sin -c o --geopotential
-            // conviven sin pisarse (M2)
-            $cache_file = $config['path']['cache'] . $sensor . DIRECTORY_SEPARATOR .
-                "{$sensor}-" . nombreNivel($fl) . ($config['cone'] ? "-cono" : "") . ($config['geopotencial'] ? "-geo" : "") . ".json";
             // la caché guarda la firma de los datos con los que se calculó (.rdb, .scr, cono, versión);
             // si no coincide con la actual, se recalcula y se sobrescribe (M3)
             $firma = firmaCacheMono($infoCoral[$sensor], $config['cone'], $config['geopotencial'], $config['agl'] ? $config['dted'] : null);
+            // un fichero por sensor, nivel, cálculo del cono, convención de altura y firma: con y sin -c o
+            // --geopotential (M2), o con dos definiciones del mismo sensor, conviven sin pisarse
+            $cache_file = ficheroCacheMono($sensor, $fl, $config['cone'], $config['geopotencial'], $firma);
             logger(NivelLog::Depuracion, "Evaluando si leer de la caché {$cache_file}");
             if (false === $config['force']) {
                 if (file_exists($cache_file)) {
@@ -733,7 +790,7 @@ function programaPrincipal(array $config)
 
                 if (-1 == $config['max-range']) {
                     logger(NivelLog::Detalle, "Guardando caché para el sensor >{$sensor}< en >{$cache_file}<");
-                    crearCarpetaResultados($config['path']['cache'] . $sensor);
+                    crearCarpetaResultados(directorioCache() . $sensor);
                     if (!escribirAtomico($cache_file, (string) json_encode(array('firma' => $firma, 'poligonos' => $coberturas[$sensor]['polygons'])))) {
                         logger(NivelLog::Aviso, "No se pudo guardar la caché >{$cache_file}<, se recalculará la próxima vez");
                     }
@@ -844,7 +901,7 @@ function programaPrincipal(array $config)
                 }
 
             }
-            $kml_mono = KML_create_folder('monoradar', $kml_mono);
+            $kml_mono = ("" === $kml_mono) ? "" : KML_create_folder('monoradar', $kml_mono);
             // leyenda de colores por grado de cobertura, sólo dentro del KMZ; con -u sólo hay la unión y no hace falta
             $kml_leyenda = "";
             $adjuntos = array();
