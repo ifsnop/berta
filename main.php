@@ -5,7 +5,7 @@ ini_set('display_errors', 1);
 ini_set('memory_limit', '5G');
 
 // DEFINICIÓN DE CONSTANTES
-const BERTA_VERSION = '2.0'; // versión del programa (etiqueta git del mismo nombre)
+const BERTA_VERSION = '2.1'; // versión del programa (etiqueta git del mismo nombre)
 const BERTA_RADIO_TERRESTRE = 6371000.0; // radio medio; sólo para estimaciones: el cálculo usa k·R_dir por acimut (P2)
 const BERTA_MILLA_NAUTICA_EN_METROS = 1852.0; // metros equivalentes a 1 milla nautica
 const BERTA_GUARDAR_POR_NIVEL = 0; // puntero para el array de resultados
