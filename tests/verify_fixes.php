@@ -70,7 +70,7 @@ $ITEMS = [
     ['O9', 'Output/options', 'Minimum coverage altitude map (--min-altitude): each point in the band of its lowest covered level, same with -j', 'inc.altitudMinima.php', 'check_O9', false],
     ['O10', 'Output/options', 'Unknown options and stray arguments were silently ignored (they must stop the run with an error and the help)', 'problemasArgumentos()', 'check_O10', false],
     ['O11', 'Output/options', 'Experimental --geopotential: flight levels at their geometric height (h = rH/(r-H)), own cache, same with -j, default unchanged', 'alturaNivelMetros()', 'check_O11', false],
-    ['O12', 'Output/options', 'Log levels: -q only errors, default without detail/debug, -v detail, -vv debug, result lines without date, same with -j', 'logger(), NivelLog', 'check_O12', false],
+    ['O12', 'Output/options', 'Log levels: -q only errors, default without detail/debug, -v detail, -vv debug, every line dated, result line only with -v, same with -j', 'logger(), NivelLog', 'check_O12', false],
     ['E3', 'Maths', 'Fragile polygon union (20 m overlap, rounding): wrong points below the radar (= S1)', 'Change 6D', 'check_E3', false],
     ['E4', 'Maths', 'Terrain-shadow floor (staircase): not applicable, the PREDICT screening already includes the shadow', 'Q1: staircase flag removed', 'check_E4', false],
     ['E5', 'Maths', 'Feet constant 1/3.2808 instead of 0.3048', 'Change 1', 'check_E5', false],
@@ -662,7 +662,7 @@ function check_X8(): array {
     foreach ([['aspontes sesolles', 10], ['sesolles paracuellos1', 20]] as [$set, $fl]) {
         $r = berta($ws, ['-2', '-r', $set, '-s', (string) $fl, '-z', '-f']);
         if (crashed($r)) { $bad[] = "$set FL$fl failed (code {$r[0]})"; continue; }
-        if (!preg_match('/^Áreas FL\d+ \(km²\): (.*); unión ([\d.]+)$/mu', $r[2], $m)) { $bad[] = "$set FL$fl: no area line"; continue; }
+        if (!preg_match('/ I> Áreas FL\d+ \(km²\): (.*); unión ([\d.]+)$/mu', $r[2], $m)) { $bad[] = "$set FL$fl: no area line"; continue; }
         preg_match_all('/ ([\d.]+)(?:,|$)/', $m[1], $g);
         $suma = array_sum(array_map('floatval', $g[1])); $union = (float) $m[2];
         $detalle[] = sprintf('%s FL%03d %.1f/%.1f km²', $set, $fl, $suma, $union);
@@ -918,7 +918,7 @@ function check_O10(): array {
 }
 
 function check_O12(): array {
-    // Nivel de cada línea de stderr por su forma: "fecha X> texto" o, sin fecha, una línea de resultado (Salida).
+    // Nivel de cada línea de stderr por su forma "fecha X> texto"; las que no la tienen se cuentan como 'sin fecha'.
     $niveles = function (string $err): array {
         $n = ['E' => 0, 'N' => 0, 'I' => 0, 'V' => 0, 'D' => 0, 'sin fecha' => 0];
         foreach (preg_split('/\R/', trim($err), -1, PREG_SPLIT_NO_EMPTY) as $l) {
@@ -940,11 +940,13 @@ function check_O12(): array {
     $n = $niveles($r[2]);
     if (crashed($r) || $n['I'] === 0) $bad[] = 'default run shows no I> lines';
     if ($n['V'] + $n['D'] > 0) $bad[] = "default run shows detail/debug ({$n['V']} V>, {$n['D']} D>)";
-    if (!preg_match('/^Resultados: /m', $r[2])) $bad[] = 'default run has no undated result line';
+    if ($n['sin fecha'] > 0) $bad[] = "default run has {$n['sin fecha']} undated lines";
+    if (preg_match('/Resultados: /', $r[2])) $bad[] = 'default run shows the result line (it is V>)';
     $porDefecto = count(preg_split('/\R/', trim($r[2])));
     $r = berta($ws, array_merge($base, ['-v']));
     $n = $niveles($r[2]);
     if ($n['V'] === 0 || $n['D'] > 0) $bad[] = "-v: {$n['V']} V>, {$n['D']} D> (want V> and no D>)";
+    if (!preg_match('/^\S+ \S+ V> Resultados: /m', $r[2])) $bad[] = '-v has no dated V> result line';
     foreach ([['-vv'], ['-v', '-v'], ['--verbose', '--verbose']] as $v) {
         $n = $niveles(berta($ws, array_merge($base, $v))[2]);
         if ($n['V'] === 0 || $n['D'] === 0) $bad[] = implode(' ', $v) . ": {$n['V']} V>, {$n['D']} D> (want both)";
@@ -958,7 +960,7 @@ function check_O12(): array {
     $n = $niveles($r[2]);
     if ($n['V'] + $n['D'] > 0) $bad[] = "-j 2 default: processes show detail/debug ({$n['V']} V>, {$n['D']} D>)";
     return $bad ? res('OPEN', implode('; ', $bad))
-        : res('FIXED', "-q silent (errors still shown), default {$porDefecto} lines without V>/D>, -v adds V>, -vv/-v -v adds D>, undated result line, -q -v rejected, same with -j 2");
+        : res('FIXED', "-q silent (errors still shown), default {$porDefecto} lines without V>/D>, -v adds V>, -vv/-v -v adds D>, every line dated, result line only with -v (V>), -q -v rejected, same with -j 2");
 }
 
 function check_O11(): array {

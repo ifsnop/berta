@@ -25,7 +25,7 @@ Checker item S4 runs it.
                                    │
          results on disk (KML/KMZ, caches, minimum-altitude levels)
                                    │
-          coordinator: minimum-altitude map, "Resultados: ..." line
+          coordinator: minimum-altitude map, "Resultados: ..." line (-v)
 ```
 
 - Each flight level can be computed without the others, so levels are shared between N separate PHP
@@ -121,10 +121,10 @@ its own stderr and adds the worker's tag after the date (`etiquetarLinea()`):
 
 ```
 2026-12-14 21:53:38.855 [1/2] N> El screening >…paracuellos1_EGM96_k.scr< se calculó con un alcance de 250NM …
-[2/2] Áreas FL090 (km²): mono 44702.8, doble 34204.1; unión 78906.9
+2026-12-14 21:53:39.102 [2/2] I> Áreas FL090 (km²): mono 44702.8, doble 34204.1; unión 78906.9
 ```
 
-Result lines (`NivelLog::Salida`, no date) get the tag at the start. The coordinator also keeps the last
+Lines without a date (a PHP warning, for example) get the tag at the start. The coordinator also keeps the last
 line of each worker and when it arrived, for the wait notice.
 
 ### Reading loop
@@ -170,7 +170,7 @@ The workers write to the same folders at the same time, so every write must be s
 The map stacks levels from the lowest one, which is sequential work. Each worker saves the coverage of
 each of its levels in `<output>/.altitud-minima/[kK-]FLnnn.ser`. When all workers have finished
 successfully, the coordinator builds the maps (`altitudMinimaGenerar()`) from those files. Then it prints
-the final `Resultados: …` line.
+the final `Resultados: …` line (`V>`, only with `-v`).
 
 ## 7. Failures and signals
 

@@ -942,7 +942,7 @@ function programaPrincipal(array $config)
 }
 
 /**
- * Dónde quedan los resultados de la ejecución, como última línea (NivelLog::Salida, sin fecha). Sólo en el proceso
+ * Dónde quedan los resultados de la ejecución, como última línea (NivelLog::Detalle, con -v). Sólo en el proceso
  * principal: con -j, los procesos no la escriben.
  */
 function resumenSalida(array $config, ?string $directorioMulti): void
@@ -955,7 +955,7 @@ function resumenSalida(array $config, ?string $directorioMulti): void
         $partes[] = "multiradar en {$directorioMulti}";
     }
     if ($partes) {
-        logger(NivelLog::Salida, "Resultados: " . implode("; ", $partes));
+        logger(NivelLog::Detalle, "Resultados: " . implode("; ", $partes));
     }
 }
 

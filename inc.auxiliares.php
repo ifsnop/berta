@@ -150,24 +150,22 @@ const BERTA_LOG_DETALLE = 2;
 const BERTA_LOG_DEPURACION = 3;
 
 /**
- * Nivel de un mensaje de log. Las líneas llevan fecha y letra ("2026-12-14 15:43:51.487 I> texto"), salvo Salida,
- * que escribe el texto tal cual: es el resultado que lee una persona (ficheros escritos, áreas, fin).
+ * Nivel de un mensaje de log. Todas las líneas llevan fecha y letra ("2026-12-14 15:43:51.487 I> texto").
  */
 enum NivelLog
 {
     case Error;       // la ejecución falla; se ve siempre, también con -q
     case Aviso;       // hay resultado, pero conviene saber algo
     case Info;        // hitos y pasadas largas
-    case Salida;      // resultado para el usuario, sin fecha ni letra
     case Detalle;     // por radar, nivel o fichero (-v)
     case Depuracion;  // memoria, tiempos internos, parámetros (-vv)
 
-    /** Letra de la línea ('' para Salida, que no la lleva). */
+    /** Letra de la línea. */
     public function letra(): string
     {
         return match ($this) {
             self::Error => 'E', self::Aviso => 'N', self::Info => 'I',
-            self::Salida => '', self::Detalle => 'V', self::Depuracion => 'D',
+            self::Detalle => 'V', self::Depuracion => 'D',
         };
     }
 
@@ -176,7 +174,7 @@ enum NivelLog
     {
         return match ($this) {
             self::Error => BERTA_LOG_SILENCIOSO,
-            self::Aviso, self::Info, self::Salida => BERTA_LOG_NORMAL,
+            self::Aviso, self::Info => BERTA_LOG_NORMAL,
             self::Detalle => BERTA_LOG_DETALLE,
             self::Depuracion => BERTA_LOG_DEPURACION,
         };
@@ -197,18 +195,14 @@ function nivelLog(?int $nuevo = null): int
 }
 
 /**
- * Escribe un mensaje en stderr si la verbosidad activa lo permite: "fecha letra> texto" o, con NivelLog::Salida,
- * el texto solo. stdout queda para lo que no es log (la lista de -l, la ayuda, las marcas internas de -j).
+ * Escribe un mensaje en stderr si la verbosidad activa lo permite: "fecha letra> texto". stdout queda para lo que no es log (la lista de -l, la ayuda, las marcas internas de -j).
  */
 function logger(NivelLog $nivel, string $texto): void
 {
     if ($nivel->minima() > nivelLog()) {
         return;
     }
-    $linea = (NivelLog::Salida === $nivel)
-        ? $texto
-        : (new DateTime())->format("Y-m-d H:i:s.v") . " {$nivel->letra()}> {$texto}";
-    fwrite(STDERR, $linea . PHP_EOL);
+    fwrite(STDERR, (new DateTime())->format("Y-m-d H:i:s.v") . " {$nivel->letra()}> {$texto}" . PHP_EOL);
 }
 
 /**
