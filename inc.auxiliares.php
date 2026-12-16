@@ -144,6 +144,9 @@ function convertBytes(float $size) {
 }
 
 // Verbosidad del log (-q, por defecto, -v, -vv): cada mensaje se escribe si su nivel lo permite (NivelLog::minima()).
+/** Valores de --mono-layout: ficheros monoradar en MONO/<nivel>/, en MONO/<sensor>/ o en los dos. */
+const BERTA_MONO_ORGANIZACIONES = array('level', 'sensor', 'both');
+
 const BERTA_LOG_SILENCIOSO = 0;
 const BERTA_LOG_NORMAL = 1;
 const BERTA_LOG_DETALLE = 2;

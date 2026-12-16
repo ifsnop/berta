@@ -159,6 +159,7 @@ function argumentosTrabajador(array $config, int $min, int $max, int $paso, int 
     if ($config['disable-kmz']) $args[] = '-z';
     array_push($args, '-O', $config['path']['resultados']);
     array_push($args, '--cache-dir', directorioCache());
+    array_push($args, '--mono-layout', $config['mono-layout']);
     if ($config['altitud-minima'] >= 1) $args[] = "--min-altitude={$config['altitud-minima']}";
     // la misma verbosidad del log: cada proceso filtra sus mensajes y el coordinador los reenvía tal cual
     $verbosidad = array(BERTA_LOG_SILENCIOSO => '-q', BERTA_LOG_DETALLE => '-v', BERTA_LOG_DEPURACION => '-vv');

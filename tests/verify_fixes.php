@@ -87,6 +87,10 @@ $ITEMS = [
     ['W4', 'Web support', 'Relative screening path found next to the .rdb (copied or symlinked) when BERTA runs from another directory', 'resolverScreening()', 'check_W4', false],
     ['W5', 'Web support', '-k --rdb-dir DIR [--json]: whole v2 screening validated, sensor (.rdb + .scr) written to DIR; malformed or v1 rejected without files', 'crearRdbFromScreeningV2()', 'check_W5', false],
     ['W6', 'Web support', '-2 without -1 writes no single-radar output (no MONO/, no monoradar folder); -1 -2 and the default still do', 'mode monoradar', 'check_W6', false],
+    ['W7', 'Web support', 'Listing an empty radar directory is not an error ([] with --json, a "no radars" line without); a missing one is', 'getRadars(), -l', 'check_W7', false],
+    ['W8', 'Web support', 'A calculation in a directory with no .rdb fails (E>, exit != 0, empty stdout) instead of exiting 0', 'getRadars()', 'check_W8', false],
+    ['W9', 'Web support', '--mono-layout level|sensor|both: single-radar files only in MONO/<level>/, only in MONO/<sensor>/ or both (default), also with -j', 'rutasMono()', 'check_W9', false],
+    ['W10', 'Web support', 'x.rdb (with a primary) and x-psr.rdb: x-psr always comes from x-psr.rdb, with an N> warning naming both, in -l and the calculation', 'fusionarSensores()', 'check_W10', false],
     ['R1', 'Regression', 'Coverage matches the PREDICT reference GeoTIFFs (tests/predict/cases.json)', 'tests/predict_geotiff_compare.php', 'check_R1', false],
     ['Q1', 'Open question', 'What are the PREDICT screening points? (decides E4) — answered', 'manual', 'check_Q', false],
     ['Q2', 'Open question', 'Which Earth radius and distances does PREDICT use? (decides P2) — answered', 'manual', 'check_Q', false],
@@ -1370,6 +1374,101 @@ function check_W6(): array {
     rmtree("$ws/RESULTADOS");
     return $bad ? res('OPEN', implode('; ', $bad))
         : res('FIXED', '-2 alone: multi-radar KML without monoradar folder and no MONO/ (also with -j 2); -1 -2: both; no option: single-radar only');
+}
+
+function check_W7(): array {
+    global $TMP;
+    $ws = workspace('W7');
+    $vacio = "$TMP/W7-vacio"; rmtree($vacio); mkdir($vacio);
+    $bad = [];
+    $r = berta($ws, ['-l', '--json', '-d', $vacio]);
+    if ($r[0] !== 0 || json_decode($r[1], true) !== [] || '' !== trim($r[2])) $bad[] = "-l --json on an empty dir: exit {$r[0]}, stdout " . substr(trim($r[1]), 0, 60);
+    $r = berta($ws, ['-l', '-d', $vacio]);
+    if ($r[0] !== 0 || 1 !== count(preg_split('/\R/', trim($r[1]))) || str_contains($r[1], 'ERROR')) $bad[] = "-l on an empty dir: exit {$r[0]}, stdout " . substr(trim($r[1]), 0, 60);
+    $r = berta($ws, ['-l', '--json', '-d', "$TMP/W7-noexiste"]);
+    if ($r[0] === 0 || '' !== trim($r[1]) || !preg_match('/ E> /', $r[2])) $bad[] = "-l --json on a missing dir: exit {$r[0]}, stdout " . substr(trim($r[1]), 0, 60);
+    rmtree($vacio);
+    return $bad ? res('OPEN', implode('; ', $bad))
+        : res('FIXED', 'empty dir: -l --json prints [] and -l one line, exit 0; missing dir: E> on stderr, empty stdout, exit != 0');
+}
+
+function check_W8(): array {
+    global $TMP;
+    $ws = workspace('W8');
+    $vacio = "$TMP/W8-vacio"; rmtree($vacio); mkdir($vacio);
+    $r = berta($ws, ['-r', 'barajas', '-s', '100', '-2', '-d', $vacio, '--progress']);
+    rmtree($vacio);
+    $bad = [];
+    if ($r[0] === 0) $bad[] = 'exit 0';
+    if ('' !== trim($r[1])) $bad[] = 'stdout: ' . substr(trim($r[1]), 0, 80);
+    if (!preg_match('/ E> /', $r[2])) $bad[] = 'no E> line on stderr';
+    return $bad ? res('OPEN', 'calculation with no .rdb: ' . implode('; ', $bad))
+        : res('FIXED', "calculation with no .rdb (--progress): exit {$r[0]}, E> on stderr, empty stdout");
+}
+
+function check_W9(): array {
+    $ws = workspace('W9');
+    $bad = [];
+    $porNivel = ['100/barajas-FL100.kml', '100/paracuellos1-FL100.kml', '120/barajas-FL120.kml', '120/paracuellos1-FL120.kml'];
+    $porSensor = ['barajas/barajas-FL100.kml', 'barajas/barajas-FL120.kml', 'paracuellos1/paracuellos1-FL100.kml', 'paracuellos1/paracuellos1-FL120.kml'];
+    $ambos = array_merge($porNivel, $porSensor); sort($ambos);
+    $casos = ['level' => $porNivel, 'sensor' => $porSensor, 'both' => $ambos, '(none)' => $ambos];
+    foreach (['1', '2'] as $j) foreach ($casos as $orden => $esperado) {
+        rmtree("$ws/RESULTADOS");
+        $args = ['-1', '-r', 'barajas paracuellos1', '-s', '100,120,20', '-z', '-j', $j];
+        if ('(none)' !== $orden) array_push($args, '--mono-layout', $orden);
+        $r = berta($ws, $args);
+        if (crashed($r)) { $bad[] = "$orden -j $j: run failed (code {$r[0]})"; continue; }
+        $hay = array_map(fn($f) => substr($f, strlen("$ws/RESULTADOS/MONO/")), files_under("$ws/RESULTADOS/MONO", '/\.kml$/'));
+        if ($hay !== $esperado) $bad[] = "$orden -j $j: " . implode(' ', $hay);
+    }
+    rmtree("$ws/RESULTADOS");
+    $r = berta($ws, ['-2', '-r', 'barajas paracuellos1', '-s', '100', '-z', '--mono-layout', 'level']);
+    if (crashed($r) || is_dir("$ws/RESULTADOS/MONO")) $bad[] = '-2 --mono-layout level: failed or wrote MONO/';
+    $r = berta($ws, ['-r', 'barajas', '-s', '100', '-z', '--mono-layout', 'nivel']);
+    if ($r[0] === 0 || !preg_match('/ E> /', $r[2])) $bad[] = 'unknown value accepted';
+    rmtree("$ws/RESULTADOS");
+    return $bad ? res('OPEN', implode('; ', $bad))
+        : res('FIXED', 'level: only MONO/<level>/; sensor: only MONO/<sensor>/; both and no option: both (also with -j 2); accepted with -2 alone; unknown value rejected with E>');
+}
+
+function check_W10(): array {
+    global $ROOT, $TMP;
+    $ws = workspace('W10');
+    $rbk = "$ROOT/spain.tsk/radar_data.rbk";
+    $base = "$TMP/W10-datos"; rmtree($base);
+    // el paracuellos1-psr propio es una copia de barajas (alcance 200, otro screening); el de paracuellos1.rdb tiene alcance 100
+    $copia = fn(string $dst) => rdb_variant("$rbk/barajas.rdb", $dst, ['screening' => realpath("$rbk/barajas.scr")]);
+    mkdir("$base/ref", 0775, true); $copia("$base/ref/paracuellos1-psr.rdb");
+    $r = berta($ws, ['-r', 'paracuellos1-psr', '-s', '100', '-z', '-f', '-d', "$base/ref", '-O', "$base/out-ref"]);
+    $ref = files_under("$base/out-ref/MONO", '/\.kml$/');
+    if (crashed($r) || !$ref) return res('ERROR', 'reference run (only the copy) produced no KML');
+    $ref = file_get_contents($ref[0]);
+    $bad = []; $n = 0;
+    // a la vez en el mismo directorio y con la copia en un subdirectorio (find la devuelve después), creados en los dos órdenes
+    foreach (['' => 'same dir', 'z/' => 'copy in a subdir'] as $sub => $donde) foreach (['rdb first', 'copy first'] as $orden) {
+        $d = "$base/" . (++$n); mkdir("$d/z", 0775, true);
+        $pon = [fn() => symlink(realpath("$rbk/paracuellos1.rdb"), "$d/paracuellos1.rdb"), fn() => $copia("$d/{$sub}paracuellos1-psr.rdb")];
+        if ('copy first' === $orden) $pon = array_reverse($pon);
+        $pon[0](); touch(array_values(glob("$d/{,z/}*.rdb", GLOB_BRACE))[0], time() - 60); $pon[1]();
+        $caso = "$donde, $orden";
+        $r = berta($ws, ['-l', '--json', '-d', $d]);
+        $lista = array_column(json_decode($r[1], true) ?: [], 'rdb', 'nombre');
+        if (basename((string) ($lista['paracuellos1'] ?? '')) !== 'paracuellos1.rdb' || basename((string) ($lista['paracuellos1-psr'] ?? '')) !== 'paracuellos1-psr.rdb')
+            $bad[] = "$caso: -l --json gives " . json_encode(array_map('basename', $lista));
+        if (!preg_match('/ N> .*paracuellos1-psr\.rdb.*paracuellos1\.rdb|N> .*paracuellos1\.rdb.*paracuellos1-psr\.rdb/', $r[2])) $bad[] = "$caso: no N> naming both files in -l";
+        foreach (['1', '2'] as $j) {
+            $out = "$d-out$j";
+            $r = berta($ws, ['-r', 'paracuellos1-psr', '-s', '100,120,20', '-z', '-f', '-d', $d, '-O', $out, '-j', $j]);
+            $kml = files_under("$out/MONO/100", '/\.kml$/');
+            if (crashed($r) || !$kml) { $bad[] = "$caso -j $j: run failed"; continue; }
+            if (file_get_contents($kml[0]) !== $ref) $bad[] = "$caso -j $j: paracuellos1-psr is not the one from paracuellos1-psr.rdb";
+            if (!str_contains($r[2], 'N> El sensor paracuellos1-psr')) $bad[] = "$caso -j $j: no N> warning";
+        }
+    }
+    rmtree($base);
+    return $bad ? res('OPEN', implode('; ', $bad))
+        : res('FIXED', 'paracuellos1.rdb (primary) + paracuellos1-psr.rdb, same dir or subdir, both creation orders: -l and the calculation (-j 1 and 2) use paracuellos1-psr.rdb, with an N> naming both');
 }
 
 function check_R1(): array {
