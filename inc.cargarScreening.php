@@ -160,7 +160,7 @@ comments: \"RADAR: \"
 	logger(NivelLog::Error, "No se pudo escribir >{$rutaRdb}<");
 	exit(-1);
     }
-    logger(NivelLog::Salida, "Generado fichero >{$rutaRdb}<");
+    logger(NivelLog::Info, "Generado fichero >{$rutaRdb}<");
 
     if ($json) {
 	print json_encode(array(

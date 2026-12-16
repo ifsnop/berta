@@ -48,6 +48,11 @@ php main.php -2 -r "alcolea barajas canchoblanco erillas monflorite sesolles val
 `-2` writes only the multi-radar output. Add `-1` to also get one file per radar (`MONO/`) and a `monoradar` folder
 in each multi-radar file. Without `-2`, single-radar output is the default.
 
+Each single-radar file is written twice by default, grouped by level (`MONO/<level>/<radar>-FL<nnn>.kmz`) and
+by radar (`MONO/<radar>/<radar>-FL<nnn>.kmz`). `--mono-layout level` or `--mono-layout sensor` keeps only one of
+the two (`both` is the default). It changes nothing else: `MULTI/` is not affected, and with `-2` alone there is no
+single-radar output.
+
 ## Minimum Coverage Altitude Map
 
 With a flight-level sweep, `--min-altitude[=K]` writes a single map where every point is coloured by the **lowest level of the sweep at which it has coverage**. It is the vector equivalent of PREDICT's minimum visible heights.
@@ -56,7 +61,7 @@ With a flight-level sweep, `--min-altitude[=K]` writes a single map where every 
 php main.php -2 -r "barajas paracuellos1 valladolid" -s 10,400,10 --min-altitude --palette=turbo
 ```
 
-* With `-2`, one map per radar set for the area covered by at least `K` radars (`MULTI/<set>/altitud-minima-k1-FL010-400.kmz`). `K` defaults to 1. With `-1` (the default without `-2`), one map per radar (`MONO/<radar>/<radar>-altitud-minima-FL010-400.kmz`).
+* With `-2`, one map per radar set for the area covered by at least `K` radars (`MULTI/<set>/altitud-minima-k1-FL010-400.kmz`). `K` defaults to 1. With `-1` (the default without `-2`), one map per radar (`MONO/<radar>/<radar>-altitud-minima-FL010-400.kmz`, or `MONO/<radar>-altitud-minima-FL010-400.kmz` with `--mono-layout level`).
 * One band per level of the sweep: the step of `-s` sets the resolution. Each band's description gives its area and the area covered up to that level.
 * The colour legend is included in KMZ output.
 
@@ -117,12 +122,12 @@ Messages go to stderr, so stdout only carries the `-l` list and the help.
 | Option | Shows |
 |---|---|
 | `-q`, `--quiet` | errors only (`E>`) |
-| (default) | errors, warnings (`N>`), progress (`I>`) and result lines |
+| (default) | errors, warnings (`N>`), progress and results (`I>`) |
 | `-v`, `--verbose` | also per radar, level and file detail (`V>`) |
 | `-vv` | also debugging: memory, internal timings and parameters (`D>`) |
 
-Each line starts with the date and its level letter (`2026-12-14 21:53:25.962 I> BERTA 2.0`). Result lines (areas,
-minimum-altitude bands, where the output went) are printed without either. With `-j`, the processes use the same
+Each line starts with the date and its level letter (`2026-12-14 21:53:25.962 I> BERTA 2.0`), result lines
+included: areas and minimum-altitude bands are `I>`, and the final line saying where the output went is `V>`. With `-j`, the processes use the same
 level and their lines carry a `[k/N]` tag. `-q` and `-v` cannot be combined.
 
 How `-j` splits the levels and how the processes communicate: [docs/parallel-jobs.md](docs/parallel-jobs.md).
@@ -134,8 +139,9 @@ These options let another program (for example a web interface) drive BERTA with
 | Option | Does |
 |---|---|
 | `--progress` | Writes progress markers on stdout, with or without `-j`: first `BERTA-NIVELES <levels> <processes>`, then `BERTA-TRABAJANDO <fl> [<sensor>]` when a level or a radar starts and `BERTA-NIVEL-TERMINADO <fl>` when a level is finished. Nothing else is written on stdout. |
-| `-l --json` | Lists the sensors as JSON, sorted by name: name, type, position, range in NM and cone that the calculation will use (the primary ones for `-psr`), and the paths of the `.rdb` and the screening, whether it exists and its version. |
+| `-l --json` | Lists the sensors as JSON, sorted by name: name, type, position, range in NM and cone that the calculation will use (the primary ones for `-psr`), and the paths of the `.rdb` and the screening, whether it exists and its version. A directory with no `.rdb` gives `[]` (without `--json`, a line saying there are no radars), with exit code 0; a directory that does not exist is an error. |
 | `--cache-dir DIR` | Keeps the single-radar and multi-radar caches in `DIR` instead of `./cache` (also passed to the `-j` processes). |
+| `--mono-layout level\|sensor\|both` | Writes the single-radar files only by level, only by radar, or both (default). See above. |
 | `-k F --rdb-dir DIR [--json]` | Checks the whole version 2 screening `F` (a malformed one stops with an error and writes nothing) and writes the sensor to `DIR`: `<name>.rdb` and a copy of the screening, `<name>.scr`. The name comes from the screening's `Site`. With `--json`, prints the sensor's data. |
 
 ```
@@ -145,6 +151,11 @@ php main.php -2 -r "barajas paracuellos1" -s 0,400,10 -j auto -d /data/project -
 * **Screening path.** A relative `screening:` path in a `.rdb` is looked up next to the `.rdb` (and next to the
   real file if the `.rdb` is a symbolic link), then from the current directory, then by its file name next to
   the `.rdb`. A `.rdb` can therefore be copied or linked into another directory and BERTA run from anywhere.
+* **Errors.** Every failure, including a calculation in a directory with no `.rdb`, writes an `E>` line on stderr
+  and exits with a code other than 0; nothing is written on stdout.
+* **Repeated sensor names.** A `.rdb` with a primary radar gives two sensors, `x` and `x-psr`. If the directory
+  also holds an `x-psr.rdb`, the `x-psr` sensor always comes from `x-psr.rdb`, in `-l` and in the calculation,
+  and an `N>` line names both files. The secondary `x` of `x.rdb` is not affected.
 * **Cache files.** A single-radar cache file carries the first 8 characters of its fingerprint in its name
   (`cache/<radar>/<radar>-FL100-1a2b3c4d.json`). Two definitions of a radar with the same name, such as
   another range or screening, keep separate caches. Files named without a fingerprint (earlier versions) are

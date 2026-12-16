@@ -146,7 +146,7 @@ function multicobertura(array &$coberturas, int $fl, array $calculoMode, int $al
 	foreach ($areas_por_grado as $numero_solape => $area) {
 		$resumen_grados[] = nombreGradoCobertura($numero_solape) . " " . sprintf('%.1f', $area);
 	}
-	logger(NivelLog::Salida, "Áreas " . textoNivel($fl) . " (km²): " . implode(", ", $resumen_grados) . "; unión " . sprintf('%.1f', $area_union));
+	logger(NivelLog::Info, "Áreas " . textoNivel($fl) . " (km²): " . implode(", ", $resumen_grados) . "; unión " . sprintf('%.1f', $area_union));
 	$tabla_resumen = KML_tabla_resumen_areas($areas_por_grado, $area_union, $fl);
 	$lista_sensores = implode(", ", $sensores);
 	$nivel = KML_formato_nivel($fl);

@@ -6,7 +6,7 @@ use Ifsnop\MartinezRueda as MR;
 /**
  * Mapa de altitud mínima de cobertura (--min-altitude[=K]): un solo KML/KMZ donde cada punto se colorea por el
  * nivel más bajo del barrido (-s) en el que tiene cobertura. Es el equivalente vectorial de la tabla de "minimum
- * visible heights" de PREDICT. Se genera uno por radar (en MONO/<radar>/) y, con -2, uno por conjunto (en
+ * visible heights" de PREDICT. Se genera uno por radar (en MONO/<radar>/, o en MONO/ con --mono-layout level) y, con -2, uno por conjunto (en
  * MULTI/<conjunto>/) con la zona cubierta por al menos K radares (K = 1 por defecto).
  *
  * Cómo se calcula. Con C_i la cobertura del nivel i y los niveles de abajo arriba:
@@ -32,6 +32,23 @@ function altitudMinimaTrabajo(string $directorio): string
     return $directorio . BERTA_ALTMIN_TRABAJO . DIRECTORY_SEPARATOR;
 }
 
+/**
+ * Directorio del mapa de altitud mínima de un radar y su directorio de trabajo. Con --mono-layout sensor o both,
+ * en MONO/<radar>/, como sus ficheros por nivel. Con level no hay carpeta por radar: el mapa va en MONO/ (su nombre
+ * ya lleva el del radar) y el trabajo en MONO/.altitud-minima-<radar>/, que se borra al terminar.
+ *
+ * @return array{destino: string, trabajo: string}
+ */
+function altitudMinimaDirectoriosMono(array $config, string $sensor): array
+{
+    $mono = $config['path']['resultados_mono'];
+    if ('level' === ($config['mono-layout'] ?? 'both')) {
+        return array('destino' => $mono, 'trabajo' => $mono . BERTA_ALTMIN_TRABAJO . "-{$sensor}" . DIRECTORY_SEPARATOR);
+    }
+    $dir = $mono . $sensor . DIRECTORY_SEPARATOR;
+    return array('destino' => $dir, 'trabajo' => altitudMinimaTrabajo($dir));
+}
+
 /** Prefijo de los ficheros de nivel de un mapa multi ("k2-"); los mapas mono no llevan. */
 function altitudMinimaPrefijo(?int $k): string
 {
@@ -53,9 +70,9 @@ function altitudMinimaMapas(array $config, ?string $directorioMulti): array
     $mapas = array();
     if (!empty($config['mode']['monoradar'])) {
         foreach (array_unique($config['sensores']) as $sensor) {
-            $dir = $config['path']['resultados_mono'] . $sensor . DIRECTORY_SEPARATOR;
-            $mapas[] = array('trabajo' => altitudMinimaTrabajo($dir), 'prefijo' => altitudMinimaPrefijo(null),
-                'radares' => $sensor, 'lista' => array($sensor), 'destino' => $dir . "{$sensor}-altitud-minima-{$rango}", 'k' => null);
+            $dirs = altitudMinimaDirectoriosMono($config, $sensor);
+            $mapas[] = array('trabajo' => $dirs['trabajo'], 'prefijo' => altitudMinimaPrefijo(null),
+                'radares' => $sensor, 'lista' => array($sensor), 'destino' => $dirs['destino'] . "{$sensor}-altitud-minima-{$rango}", 'k' => null);
         }
     }
     if (null !== $directorioMulti) {
@@ -284,6 +301,6 @@ function altitudMinimaMapa(array $config, array $mapa): void
     // los estilos van antes que los elementos (el ScreenOverlay y la carpeta), como pide el esquema KML
     $kml = KML_generate_full_kml($estilos . $leyenda . KML_create_folder("Altitud mínima de cobertura", $placemarks), $nombre, $descripcion);
     KML_write($mapa['destino'], "", $kml, $config['disable-kmz'], $adjuntos);
-    logger(NivelLog::Salida, "Altitud mínima {$mapa['radares']}: " . count($bandas) . " bandas, " . sprintf('%.1f', $total) . " km², " .
+    logger(NivelLog::Info, "Altitud mínima {$mapa['radares']}: " . count($bandas) . " bandas, " . sprintf('%.1f', $total) . " km², " .
         sprintf('%.2f', microtime(true) - $timer) . " s");
 }

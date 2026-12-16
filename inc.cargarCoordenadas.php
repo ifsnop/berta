@@ -8,6 +8,13 @@ declare(strict_types=1);
  * de $parse_all, o bien de todos o bien de sólo los definidos en la
  * evaluación, un array con la información.
  *
+ * Un directorio sin ningún .rdb da una lista vacía: con -l no es un error (se lista "nada") y en el cálculo
+ * main.php falla porque el sensor pedido no existe. Un directorio que no existe es un error.
+ *
+ * Dos .rdb pueden dar el mismo sensor: el primario de x.rdb es "x-psr", igual que el de un x-psr.rdb. Gana
+ * siempre el .rdb que se llama como el sensor (x-psr.rdb), sea cual sea el orden en que los devuelve find, y se
+ * avisa con los dos ficheros.
+ *
  * @param string $eval_dir Directorio donde está configurada la evaluación
  * @param bool   $parse_all Ignora recording_details.par y lee todos los radares definidos
  *
@@ -25,11 +32,11 @@ function getRadars($eval_dir, $parse_all = false) {
 		// obtenemos el nombre del fichero que contiene todos los radares activos en la evaluación
 		exec("/usr/bin/find $eval_dir -name  \"recording_details.par\" | grep -v \"\\.eva\" | grep -v \"\\.cfg\" 2> /dev/null", $recording_details_file);
 		if ( 0 == count($recording_details_file) ) {
-            die("ERROR couldn't find recording_details.par inside $eval_dir" . PHP_EOL);
+            logger(NivelLog::Error, "No hay ningún recording_details.par en >{$eval_dir}<"); exit(-1);
 		}
 		$recording_details_file = $recording_details_file[0]; // $eval_dir . "/recording_details.par";
 		if ( false === ( $recording_details_content = file_get_contents($recording_details_file)) ) {
-	    	die("ERROR couldn't open $recording_details_file" . PHP_EOL);
+	    	logger(NivelLog::Error, "No se puede abrir >{$recording_details_file}<"); exit(-1);
 		}
 		// quita las terminaciones de línea msdos/unix y separa por líneas en un array
 		$recording_details_content = preg_split("/[\r\n|\n\r|\n]/", $recording_details_content, 0 /*NULL*/, PREG_SPLIT_NO_EMPTY);
@@ -40,7 +47,7 @@ function getRadars($eval_dir, $parse_all = false) {
 	        	$sassc_id = $m1[1][0];
 	        	exec("/usr/bin/find -L $eval_dir -name \"{$name}.rdb\" 2> /dev/null", $radar_rbk_file);
 	        	if ( 0 == count($radar_rbk_file) ) {
-	            	die("ERROR couldn't find {$name}.rdb inside $eval_dir" . PHP_EOL);
+	            	logger(NivelLog::Error, "No hay ningún {$name}.rdb en >{$eval_dir}<"); exit(-1);
             	}
 	        	$radar_rbk_file = $radar_rbk_file[0] . $eval_dir . "/radar_data.rbk/" . $name . ".rdb";
 				print $radar_rbk_file . PHP_EOL; exit(-1); // comprobar este código porque 
@@ -48,19 +55,42 @@ function getRadars($eval_dir, $parse_all = false) {
 	    	}
         }
     } else {
-        exec("/usr/bin/find -L $eval_dir  -maxdepth 2 -name \"*.rdb\" 2> /dev/null", $radar_rbk_files);
+        exec("/usr/bin/find -L " . escapeshellarg((string) $eval_dir) . " -maxdepth 2 -name \"*.rdb\" 2> /dev/null", $radar_rbk_files);
+		sort($radar_rbk_files); // el mismo orden siempre, también para los nombres repetidos
 		if ( 0 == count($radar_rbk_files) ) {
-            die("ERROR couldn't find any rdb inside $eval_dir" . PHP_EOL);
+            logger(NivelLog::Detalle, "No hay ningún .rdb en >{$eval_dir}<");
         }
 		foreach($radar_rbk_files as $radar_rbk_file) {
         	$pathinfo = pathinfo($radar_rbk_file);
     	    $name = $pathinfo['filename'];
     	    if ( $name[0] == "%" )
     	        continue;
-            $radars = array_merge( $radars, parseRBKFile($radar_rbk_file, $name) );
+            $radars = fusionarSensores($radars, parseRBKFile($radar_rbk_file, $name));
 		}
     }
     return $radars;
+}
+
+/**
+ * Añade a $radares los sensores de un .rdb. Si un nombre ya estaba, gana el sensor cuyo .rdb se llama como él
+ * (x-psr.rdb sobre el primario de x.rdb); si ninguno o los dos se llaman así, el que ya estaba. Se avisa con los
+ * dos ficheros.
+ */
+function fusionarSensores(array $radares, array $nuevos): array
+{
+	foreach ($nuevos as $nombre => $sensor) {
+		if (!isset($radares[$nombre])) {
+			$radares[$nombre] = $sensor;
+			continue;
+		}
+		$propio = fn(array $s): bool => pathinfo((string) $s['fichero_rdb'], PATHINFO_FILENAME) === (string) $nombre;
+		$gana = (!$propio($radares[$nombre]) && $propio($sensor)) ? $sensor : $radares[$nombre];
+		$pierde = ($gana === $sensor) ? $radares[$nombre] : $sensor;
+		logger(NivelLog::Aviso, "El sensor {$nombre} está en >{$gana['fichero_rdb']}< y en >{$pierde['fichero_rdb']}<; " .
+			"se usa el de >" . basename((string) $gana['fichero_rdb']) . "<");
+		$radares[$nombre] = $gana;
+	}
+	return $radares;
 }
 
 /**

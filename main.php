@@ -73,6 +73,7 @@ $config = array(
     ),
     'mode' => array('monoradar' => true, 'multiradar' => false, 'multiradar_unica' => false, 'list' => false), // monoradar, multiradar
     'disable-kmz' => false,
+    'mono-layout' => 'both', // --mono-layout: MONO/<nivel>/ (level), MONO/<sensor>/ (sensor) o las dos (both)
     'jobs' => 1, // procesos en paralelo (-j); 'auto' = según núcleos y memoria
     'trabajador' => null, // "k/N" cuando este proceso es uno de los de -j (opción interna --trabajador)
     'altitud-minima' => 0, // K >= 1: mapa de altitud mínima de cobertura con al menos K radares (0 = no se genera)
@@ -319,6 +320,7 @@ function printHelp()
         ),
         'Salida y ejecución' => array(
             ['-O, --output-dir DIR', 'Directorio de salida, con MONO/ y MULTI/ dentro (por defecto ./RESULTADOS).'],
+            ['    --mono-layout ORDEN', 'Ficheros de cada radar en MONO/<nivel>/ (level), en MONO/<radar>/ (sensor) o en los dos (both, por defecto).'],
             ['-z, --disable-kmz', 'Escribe KML en vez de KMZ.'],
             ['-f, --force', 'Ignora la caché y recalcula.'],
             ['    --cache-dir DIR', 'Directorio de la caché (por defecto ./cache).'],
@@ -365,7 +367,7 @@ function programaPrincipal(array $config)
     $shortopts .= "q"; // sólo errores en el log
     $shortopts .= "v"; // más detalle en el log (-vv: depuración)
     $longopts = array("radar-list:", "max-range:", "monoradar", "multiradar", "unica", "force", "list", "radar-data:", "help", "steps:", "cone", "disable-kmz", "screening-file:", "jobs:", "trabajador:", "output-dir:", "min-altitude::", "palette:", "geopotential", "agl", "dted:", "quiet", "verbose",
-        "progress", "json", "cache-dir:", "rdb-dir:");
+        "progress", "json", "cache-dir:", "rdb-dir:", "mono-layout:");
     // getopt() ignora en silencio las opciones que no conoce y deja de leer en el primer argumento suelto (por
     // ejemplo "-r barajas paracuellos1" sin comillas también descartaba todo lo que venía detrás): se revisa antes
     $problemas = problemasArgumentos(array_slice($_SERVER['argv'] ?? array(), 1), $shortopts, $longopts);
@@ -576,6 +578,13 @@ function programaPrincipal(array $config)
                 $config['path']['cache'] = directorioCache($value);
                 logger(NivelLog::Detalle, "Directorio de caché >{$config['path']['cache']}<");
                 break;
+            case 'mono-layout':
+                if (!is_string($value) || !in_array($value, BERTA_MONO_ORGANIZACIONES, true)) {
+                    logger(NivelLog::Error, "--mono-layout admite: " . implode(", ", BERTA_MONO_ORGANIZACIONES) . " (una sola vez)");
+                    exit(-1);
+                }
+                $config['mono-layout'] = $value;
+                break;
             case 'rdb-dir':
                 if (!is_string($value) || !is_dir($value)) {
                     logger(NivelLog::Error, "--rdb-dir necesita un directorio que exista (una sola vez)");
@@ -664,6 +673,8 @@ function programaPrincipal(array $config)
         logger(NivelLog::Detalle, "Listado de radares configurados:");
         if ($config['json']) {
             print json_encode(listaSensoresJson($infoCoral), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . PHP_EOL;
+        } elseif (!$infoCoral) {
+            print "No hay radares en {$config['radar-data']}" . PHP_EOL; // un directorio vacío no es un error
         } else {
             print implode(" ", array_keys($infoCoral)) . PHP_EOL;
         }
@@ -815,10 +826,7 @@ function programaPrincipal(array $config)
 
             // si estamos en mono cobertura, generamos ya el kml
             if (isset($config['mode']['monoradar']) && $config['mode']['monoradar']) {
-                $rutas = array(
-                    'por_nivel' =>  $config['path']['resultados_mono'] . $nivelVuelo . DIRECTORY_SEPARATOR,
-                    'por_sensor' => $config['path']['resultados_mono'] . $sensor . DIRECTORY_SEPARATOR,
-                );
+                $rutas = rutasMono($config, $nivelVuelo, $sensor);
                 $coberturas[$sensor]['normalized'] = KML_normalizePolygonsForKML($coberturas[$sensor]['polygons']);
                 $descripcion = KML_descripcion(array(
                     "Radar" => $sensor,
@@ -839,12 +847,12 @@ function programaPrincipal(array $config)
                         "Opciones" => $opciones ? implode(", ", $opciones) : "ninguna",
                     ))
                 );
-                foreach ($rutas as $val) { // GUARDAR_POR_NIVEL y GUARDAR_POR_RADAR o el que sea
+                foreach ($rutas as $val) { // por nivel, por sensor o los dos (--mono-layout)
                     crearCarpetaResultados($val);
                     KML_write($val . $sensor . "-", nombreNivel($fl), $kml, $config['disable-kmz']); // <sensor>-FL005, <sensor>-AGL00500ft
                 }
                 if ($config['altitud-minima'] >= 1) {
-                    altitudMinimaGuardarNivel(altitudMinimaTrabajo($rutas['por_sensor']), altitudMinimaPrefijo(null), $fl,
+                    altitudMinimaGuardarNivel(altitudMinimaDirectoriosMono($config, $sensor)['trabajo'], altitudMinimaPrefijo(null), $fl,
                         poligonoDeAnillos($coberturas[$sensor]['polygons']));
                 }
             }
@@ -942,7 +950,25 @@ function programaPrincipal(array $config)
 }
 
 /**
- * Dónde quedan los resultados de la ejecución, como última línea (NivelLog::Salida, sin fecha). Sólo en el proceso
+ * Directorios de un fichero monoradar según --mono-layout: MONO/<nivel>/ ('por_nivel'), MONO/<sensor>/
+ * ('por_sensor') o los dos. Con los dos, el mismo fichero se escribe dos veces.
+ *
+ * @return array<string, string>
+ */
+function rutasMono(array $config, string $nivelVuelo, string $sensor): array
+{
+    $rutas = array();
+    if ('sensor' !== $config['mono-layout']) {
+        $rutas['por_nivel'] = $config['path']['resultados_mono'] . $nivelVuelo . DIRECTORY_SEPARATOR;
+    }
+    if ('level' !== $config['mono-layout']) {
+        $rutas['por_sensor'] = $config['path']['resultados_mono'] . $sensor . DIRECTORY_SEPARATOR;
+    }
+    return $rutas;
+}
+
+/**
+ * Dónde quedan los resultados de la ejecución, como última línea (NivelLog::Detalle, con -v). Sólo en el proceso
  * principal: con -j, los procesos no la escriben.
  */
 function resumenSalida(array $config, ?string $directorioMulti): void
@@ -955,7 +981,7 @@ function resumenSalida(array $config, ?string $directorioMulti): void
         $partes[] = "multiradar en {$directorioMulti}";
     }
     if ($partes) {
-        logger(NivelLog::Salida, "Resultados: " . implode("; ", $partes));
+        logger(NivelLog::Detalle, "Resultados: " . implode("; ", $partes));
     }
 }
 
