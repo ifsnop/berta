@@ -112,13 +112,101 @@ function numeroNucleos(): int
 /** Memoria disponible en bytes (MemAvailable de Linux), o null si no se sabe. */
 function memoriaDisponible(): ?int
 {
-    if (!is_readable('/proc/meminfo')) {
-        return null;
+    return memoriaSistema()['disponible'];
+}
+
+/**
+ * Memoria del sistema en bytes: total y disponible (MemTotal y MemAvailable de Linux) y el límite del cgroup, que en
+ * un contenedor es el que cuenta y no se ve en /proc/meminfo. null lo que no se sabe (o un cgroup sin límite).
+ *
+ * @return array{total: ?int, disponible: ?int, limite: ?int}
+ */
+function memoriaSistema(): array
+{
+    $memoria = array('total' => null, 'disponible' => null, 'limite' => null);
+    $meminfo = is_readable('/proc/meminfo') ? (string) @file_get_contents('/proc/meminfo') : '';
+    foreach (array('total' => 'MemTotal', 'disponible' => 'MemAvailable') as $clave => $campo) {
+        if (preg_match('/^' . $campo . ':\s+(\d+)\s+kB/m', $meminfo, $m)) {
+            $memoria[$clave] = (int) $m[1] * 1024;
+        }
     }
-    if (preg_match('/^MemAvailable:\s+(\d+)\s+kB/m', (string) file_get_contents('/proc/meminfo'), $m)) {
-        return (int) $m[1] * 1024;
+    foreach (array('/sys/fs/cgroup/memory.max', '/sys/fs/cgroup/memory/memory.limit_in_bytes') as $fichero) {
+        $valor = is_readable($fichero) ? trim((string) @file_get_contents($fichero)) : '';
+        // cgroup v1 sin límite da un número enorme (PAGE_COUNTER_MAX): se trata como sin límite
+        if (ctype_digit($valor) && (null === $memoria['total'] || (int) $valor < $memoria['total'])) {
+            $memoria['limite'] = (int) $valor;
+            break;
+        }
     }
-    return null;
+    return $memoria;
+}
+
+/** "sistema: total 15.5Gb, disponible al empezar 9.1Gb, ahora 0.2Gb[, límite del contenedor 8Gb]". */
+function textoMemoriaSistema(array $inicio, array $ahora): string
+{
+    $b = fn(?int $bytes): string => (null === $bytes) ? "?" : convertBytes((float) $bytes);
+    return "sistema: total {$b($ahora['total'])}, disponible al empezar {$b($inicio['disponible'])}, ahora {$b($ahora['disponible'])}" .
+        ((null !== $ahora['limite']) ? ", límite del contenedor {$b($ahora['limite'])}" : "");
+}
+
+/** Memoria del sistema al empezar este proceso (la primera llamada la fija; vigilarMemoria() la hace al arrancar). */
+function memoriaAlEmpezar(): array
+{
+    static $inicio = null;
+    return $inicio ??= memoriaSistema();
+}
+
+/**
+ * Qué está calculando este proceso: con argumentos lo fija (ProgresoNiveles::trabajando()), sin ellos devuelve el
+ * texto ("FL100, sensor barajas") o "" si aún no ha empezado ningún nivel. Lo usa el aviso de falta de memoria.
+ */
+function contextoCalculo(?int $fl = null, ?string $sensor = null): string
+{
+    static $texto = "";
+    if (null !== $fl) {
+        $texto = textoNivel($fl) . (null === $sensor ? "" : ", sensor {$sensor}");
+    }
+    return $texto;
+}
+
+/**
+ * Si el proceso se queda sin memoria (memory_limit de PHP o el sistema no da más), PHP termina con un error fatal.
+ * Esto registra una función de cierre que lo reconoce y escribe una línea E> con la memoria que tenía PHP, la del
+ * sistema al empezar y en ese momento, y lo que se estaba calculando. Guarda un colchón de memoria para poder
+ * escribirla. Si al proceso lo mata el sistema (OOM killer, SIGKILL) no puede escribir nada: con -j lo cuenta el
+ * coordinador (ejecutarEnParalelo()).
+ */
+function vigilarMemoria(): void
+{
+    static $colchon = null;
+    memoriaAlEmpezar();
+    $colchon = str_repeat(' ', 2 * 1024 * 1024);
+    register_shutdown_function(function () use (&$colchon): void {
+        $error = error_get_last();
+        if (null === $error || E_ERROR !== $error['type']) {
+            return;
+        }
+        if (preg_match('/^Allowed memory size of (\d+) bytes exhausted.*tried to allocate (\d+) bytes/', $error['message'], $m)) {
+            $causa = "el límite de PHP (memory_limit " . convertBytes((float) $m[1]) . ")";
+        } elseif (preg_match('/^Out of memory \(allocated (\d+)\).*tried to allocate (\d+) bytes/', $error['message'], $m)) {
+            $causa = "el sistema no dio más memoria";
+        } else {
+            return;
+        }
+        $colchon = null;
+        ini_set('memory_limit', '-1');
+        $donde = contextoCalculo();
+        logger(NivelLog::Error, "Sin memoria" . ("" === $donde ? "" : " calculando {$donde}") . ": {$causa}; PHP tenía reservados " .
+            convertBytes((float) memory_get_usage(true)) . " (pico " . convertBytes((float) memory_get_peak_usage(true)) .
+            ") e intentaba reservar " . convertBytes((float) $m[2]) . " más; " . textoMemoriaSistema(memoriaAlEmpezar(), memoriaSistema()));
+    });
+}
+
+/** Memoria residente (VmRSS) de un proceso en bytes, o null si no se puede leer (ya terminó, o no es Linux). */
+function memoriaProceso(int $pid): ?int
+{
+    $status = @file_get_contents("/proc/{$pid}/status");
+    return (false !== $status && preg_match('/^VmRSS:\s+(\d+)\s+kB/m', $status, $m)) ? (int) $m[1] * 1024 : null;
 }
 
 /**
@@ -168,6 +256,26 @@ function argumentosTrabajador(array $config, int $min, int $max, int $paso, int 
     return $args;
 }
 
+/**
+ * Mensaje para un proceso de -j que ha muerto por una señal que no le mandó el coordinador. SIGKILL suele ser el
+ * OOM killer del sistema, que mata al proceso que más memoria usa: se da su último tamaño conocido.
+ */
+function textoProcesoMuerto(array $p, string $etiqueta, int $senal): string
+{
+    $nombres = array(9 => 'SIGKILL', 15 => 'SIGTERM', 11 => 'SIGSEGV', 6 => 'SIGABRT', 2 => 'SIGINT', 1 => 'SIGHUP');
+    $texto = "El proceso {$etiqueta} ha muerto por la señal {$senal}" . (isset($nombres[$senal]) ? " ({$nombres[$senal]})" : "");
+    if (9 === $senal) {
+        $texto .= ", probablemente el sistema lo mató por falta de memoria (OOM killer)";
+    }
+    if (null !== $p['nivel']) {
+        $texto .= ", calculando " . textoNivel((int) $p['nivel']) . (null === $p['sensor'] ? "" : ", sensor {$p['sensor']}");
+    }
+    if (null !== $p['rss']) {
+        $texto .= "; tamaño del proceso: último " . convertBytes((float) $p['rss']) . ", máximo " . convertBytes((float) $p['rssMax']);
+    }
+    return $texto . "; " . textoMemoriaSistema(memoriaAlEmpezar(), memoriaSistema());
+}
+
 /** Línea de log de un proceso con su etiqueta detrás de la fecha: "2026-12-01 10:00:00.000 [2/4] I> ...". */
 function etiquetarLinea(string $linea, string $etiqueta): string
 {
@@ -211,6 +319,7 @@ final class ProgresoNiveles
     /** En un proceso de -j (o con --progress), avisa del nivel (y sensor) que empieza a calcular. */
     public function trabajando(int $fl, ?string $sensor = null): void
     {
+        contextoCalculo($fl, $sensor); // para el aviso de falta de memoria, con o sin marcas
         if (null !== $this->trabajador || $this->marcas) {
             @fwrite(STDOUT, BERTA_MARCA_TRABAJANDO . " {$fl}" . (null === $sensor ? "" : " {$sensor}") . PHP_EOL);
             @fflush(STDOUT);
@@ -286,7 +395,8 @@ function ejecutarEnParalelo(array $config, string $script, int $n): int
         }
         $procesos[$k] = array('proc' => $proc, 'pipes' => array(1 => $pipes[1], 2 => $pipes[2]),
             'buffer' => array(1 => '', 2 => ''), 'niveles' => $niveles, 'terminados' => array(), 'codigo' => null,
-            'ultimo' => '', 'ultimoCuando' => microtime(true), 'nivel' => null, 'sensor' => null);
+            'ultimo' => '', 'ultimoCuando' => microtime(true), 'nivel' => null, 'sensor' => null,
+            'pid' => (int) (proc_get_status($proc)['pid'] ?? 0), 'rss' => null, 'rssMax' => null, 'parado' => false);
         logger(NivelLog::Detalle, "Proceso {$k}/{$n}: " . count($niveles) . " niveles (" . implode(' ', array_slice($cmd, array_search($script, $cmd, true) + 1)) . ")");
     }
 
@@ -295,8 +405,8 @@ function ejecutarEnParalelo(array $config, string $script, int $n): int
     if (function_exists('pcntl_async_signals') && function_exists('pcntl_signal')) {
         pcntl_async_signals(true);
         $parar = function (int $senal) use (&$procesos): void {
-            foreach ($procesos as $p) {
-                if (null === $p['codigo']) proc_terminate($p['proc']);
+            foreach ($procesos as $j => $p) {
+                if (null === $p['codigo']) { $procesos[$j]['parado'] = true; proc_terminate($p['proc']); }
             }
             logger(NivelLog::Error, "Interrumpido (señal {$senal}), procesos parados");
             exit(-1);
@@ -337,6 +447,16 @@ function ejecutarEnParalelo(array $config, string $script, int $n): int
         }
     };
     $ultimoAviso = 0.0;
+    // tamaño de cada proceso, para contarlo si el sistema lo mata por falta de memoria (entonces ya no se puede leer)
+    $ultimaMedida = 0.0;
+    $medirProcesos = function () use (&$procesos): void {
+        foreach ($procesos as $k => $p) {
+            if (null === $p['codigo'] && $p['pid'] > 0 && null !== ($rss = memoriaProceso($p['pid']))) {
+                $procesos[$k]['rss'] = $rss;
+                $procesos[$k]['rssMax'] = max($rss, (int) $p['rssMax']);
+            }
+        }
+    };
 
     $fallo = false;
     while (true) {
@@ -346,6 +466,10 @@ function ejecutarEnParalelo(array $config, string $script, int $n): int
             break;
         }
         $ahora = microtime(true);
+        if ($ahora - $ultimaMedida >= 0.5) {
+            $medirProcesos();
+            $ultimaMedida = $ahora;
+        }
         if ($ahora - max($ultimoNivelTerminado, $ultimoAviso) >= BERTA_AVISO_ESPERA_SEGUNDOS) {
             $avisarEspera();
             $ultimoAviso = $ahora;
@@ -372,15 +496,27 @@ function ejecutarEnParalelo(array $config, string $script, int $n): int
                 fclose($pipe);
                 unset($procesos[$k]['pipes'][$d]);
                 if (0 == count($procesos[$k]['pipes'])) {
-                    $procesos[$k]['codigo'] = proc_close($procesos[$k]['proc']);
+                    // la señal que lo terminó sólo se sabe con proc_get_status() antes de proc_close(), que la
+                    // devolvería como si fuera un código de salida
+                    $fin = microtime(true) + 1.0;
+                    while (($estado = proc_get_status($procesos[$k]['proc']))['running'] && microtime(true) < $fin) {
+                        usleep(10000);
+                    }
+                    $cerrado = proc_close($procesos[$k]['proc']);
+                    $senal = (!$estado['running'] && $estado['signaled']) ? (int) $estado['termsig'] : null;
+                    $procesos[$k]['codigo'] = $estado['running'] ? $cerrado : ((null !== $senal) ? 128 + $senal : (int) $estado['exitcode']);
                     if (0 === $procesos[$k]['codigo']) {
                         logger(NivelLog::Detalle, "Proceso {$k}/{$n} terminado (" . count($procesos[$k]['terminados']) . " niveles)");
                     }
                     if (0 !== $procesos[$k]['codigo'] && !$fallo) {
                         $fallo = true;
-                        logger(NivelLog::Error, "El proceso {$k}/{$n} ha terminado con error (código {$procesos[$k]['codigo']}), se paran los demás");
+                        if (null !== $senal && !$procesos[$k]['parado']) {
+                            logger(NivelLog::Error, textoProcesoMuerto($procesos[$k], "{$k}/{$n}", $senal) . "; se paran los demás");
+                        } else {
+                            logger(NivelLog::Error, "El proceso {$k}/{$n} ha terminado con error (código {$procesos[$k]['codigo']}), se paran los demás");
+                        }
                         foreach ($procesos as $j => $p) {
-                            if (null === $p['codigo'] && $j != $k) proc_terminate($p['proc']);
+                            if (null === $p['codigo'] && $j != $k) { $procesos[$j]['parado'] = true; proc_terminate($p['proc']); }
                         }
                     }
                 }

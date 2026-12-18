@@ -1,8 +1,11 @@
 <?php
 declare(strict_types=1);
 error_reporting(E_ALL);
-ini_set('display_errors', 1);
-ini_set('memory_limit', '5G');
+ini_set('display_errors', 'stderr'); // stdout es para las marcas de --progress, -l y la ayuda
+if ('' === (string) ini_get('error_log')) {
+    ini_set('log_errors', '0'); // sin fichero propio, log_errors también va a stderr: el mismo error saldría dos veces
+}
+ini_set('memory_limit', getenv('BERTA_MEMORY_LIMIT') ?: '5G'); // BERTA_MEMORY_LIMIT: otro límite (los procesos de -j lo heredan)
 
 // DEFINICIÓN DE CONSTANTES
 const BERTA_VERSION = '2.1'; // versión del programa (etiqueta git del mismo nombre)
@@ -348,6 +351,7 @@ function printHelp()
 
 function programaPrincipal(array $config)
 {
+    vigilarMemoria(); // E> con la memoria de PHP y del sistema si el proceso se queda sin memoria
 
     $shortopts  = "r:"; // radar name
     $shortopts .= "m:"; // max range in NM

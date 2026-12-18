@@ -130,6 +130,13 @@ Each line starts with the date and its level letter (`2026-12-14 21:53:25.962 I>
 included: areas and minimum-altitude bands are `I>`, and the final line saying where the output went is `V>`. With `-j`, the processes use the same
 level and their lines carry a `[k/N]` tag. `-q` and `-v` cannot be combined.
 
+**Running out of memory.** PHP's limit is 5 GB per process (`BERTA_MEMORY_LIMIT=8G` in the environment changes
+it, also for the `-j` processes). A process that hits it, or that the system refuses more memory, writes an `E>`
+line with the memory PHP had reserved, the system's total and available memory at start and at that moment (and
+the container limit, if any), and the level and radar it was computing. When the system's OOM killer ends a `-j`
+process with SIGKILL, the coordinator writes that line for it, with the process's last measured size. Without
+`-j` a process killed that way cannot write anything. PHP's own error messages go to stderr, never to stdout.
+
 How `-j` splits the levels and how the processes communicate: [docs/parallel-jobs.md](docs/parallel-jobs.md).
 
 ## Use From Other Programs
