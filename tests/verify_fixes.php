@@ -71,6 +71,7 @@ $ITEMS = [
     ['O10', 'Output/options', 'Unknown options and stray arguments were silently ignored (they must stop the run with an error and the help)', 'problemasArgumentos()', 'check_O10', false],
     ['O11', 'Output/options', 'Experimental --geopotential: flight levels at their geometric height (h = rH/(r-H)), own cache, same with -j, default unchanged', 'alturaNivelMetros()', 'check_O11', false],
     ['O12', 'Output/options', 'Log levels: -q only errors, default without detail/debug, -v detail, -vv debug, every line dated, result line only with -v, same with -j', 'logger(), NivelLog', 'check_O12', false],
+    ['O13', 'Output/options', 'Out of memory: E> with PHP and system memory and what was being computed (memory limit, and a -j process killed by SIGKILL); PHP errors on stderr', 'vigilarMemoria(), textoProcesoMuerto()', 'check_O13', false],
     ['E3', 'Maths', 'Fragile polygon union (20 m overlap, rounding): wrong points below the radar (= S1)', 'Change 6D', 'check_E3', false],
     ['E4', 'Maths', 'Terrain-shadow floor (staircase): not applicable, the PREDICT screening already includes the shadow', 'Q1: staircase flag removed', 'check_E4', false],
     ['E5', 'Maths', 'Feet constant 1/3.2808 instead of 0.3048', 'Change 1', 'check_E5', false],
@@ -142,11 +143,14 @@ function cache_mono(string $ws, string $s, int $fl, string $sufijo = ''): ?strin
     return $f[0] ?? null;
 }
 
-/** Ejecuta main.php con los argumentos dados en $ws. Devuelve [código, stdout, stderr, segundos]. */
-function berta(string $ws, array $args, int $timeout = 900, string $script = 'main.php'): array {
+/**
+ * Ejecuta main.php con los argumentos dados en $ws. Devuelve [código, stdout, stderr, segundos]. $env añade variables
+ * de entorno; $vigilar(pid, segundos) se llama en cada vuelta mientras el programa corre (para mandarle señales).
+ */
+function berta(string $ws, array $args, int $timeout = 900, string $script = 'main.php', array $env = [], ?callable $vigilar = null): array {
     $cmd = array_merge([PHP_BINARY, $script], $args);
     $t = microtime(true);
-    $p = proc_open($cmd, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $ws);
+    $p = proc_open($cmd, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $ws, $env ? array_merge(getenv(), $env) : null);
     if (!is_resource($p)) return [-1, '', 'proc_open failed', 0.0];
     stream_set_blocking($pipes[1], false); stream_set_blocking($pipes[2], false);
     $out = ''; $err = '';
@@ -154,6 +158,7 @@ function berta(string $ws, array $args, int $timeout = 900, string $script = 'ma
         $st = proc_get_status($p);
         $out .= stream_get_contents($pipes[1]); $err .= stream_get_contents($pipes[2]);
         if (!$st['running']) { $code = $st['exitcode']; break; }
+        if (null !== $vigilar) $vigilar((int) $st['pid'], microtime(true) - $t);
         if (microtime(true) - $t > $timeout) { proc_terminate($p); $code = -2; break; }
         usleep(20000);
     }
@@ -965,6 +970,33 @@ function check_O12(): array {
     if ($n['V'] + $n['D'] > 0) $bad[] = "-j 2 default: processes show detail/debug ({$n['V']} V>, {$n['D']} D>)";
     return $bad ? res('OPEN', implode('; ', $bad))
         : res('FIXED', "-q silent (errors still shown), default {$porDefecto} lines without V>/D>, -v adds V>, -vv/-v -v adds D>, every line dated, result line only with -v (V>), -q -v rejected, same with -j 2");
+}
+
+function check_O13(): array {
+    $ws = workspace('O13');
+    $bad = [];
+    // (a) límite de PHP pequeño (BERTA_MEMORY_LIMIT): el proceso que se queda sin memoria lo cuenta con un E>
+    foreach (['without -j' => ['-s', '100'], '-j 2' => ['-s', '100,120,20', '-j', '2']] as $caso => $extra) {
+        $r = berta($ws, array_merge(['-r', 'barajas', '-z', '-f'], $extra), 300, 'main.php', ['BERTA_MEMORY_LIMIT' => '8M']);
+        if ($r[0] === 0) { $bad[] = "memory limit $caso: exit 0"; continue; }
+        if ('' !== trim($r[1])) $bad[] = "memory limit $caso: stdout not empty: " . substr(trim($r[1]), 0, 80);
+        if (!preg_match('/ E> Sin memoria calculando FL1[02]0, sensor barajas: el límite de PHP \(memory_limit [^)]+\); PHP tenía reservados .* \(pico .*\) .*; sistema: total \S+, disponible al empezar \S+, ahora \S+/u', $r[2]))
+            $bad[] = "memory limit $caso: no E> with the memory details";
+    }
+    // (b) -j 2 y un proceso muerto por SIGKILL (lo que hace el OOM killer): lo cuenta el coordinador
+    $muerto = null;
+    $vigilar = function (int $pid, float $s) use (&$muerto): void {
+        if (null !== $muerto || $s < 1.0) return;
+        $hijo = (int) trim((string) shell_exec('pgrep -P ' . $pid . ' -f -- --trabajador=1/2 2>/dev/null'));
+        if ($hijo > 0 && posix_kill($hijo, SIGKILL)) $muerto = $hijo;
+    };
+    $r = berta($ws, ['-r', 'barajas paracuellos1 sesolles', '-s', '0,400,1', '-z', '-f', '-j', '2'], 300, 'main.php', [], $vigilar);
+    if (null === $muerto) $bad[] = 'SIGKILL: could not find process 1/2 to kill';
+    elseif ($r[0] === 0) $bad[] = 'SIGKILL: exit 0';
+    elseif (!preg_match('/ E> El proceso 1\/2 ha muerto por la señal 9 \(SIGKILL\), probablemente .*OOM killer.*; tamaño del proceso: último \S+, máximo \S+; sistema: total \S+, disponible al empezar \S+, ahora \S+/u', $r[2]))
+        $bad[] = 'SIGKILL: no E> with signal, process size and system memory';
+    return $bad ? res('OPEN', implode('; ', $bad))
+        : res('FIXED', 'memory_limit hit (with and without -j 2): E> with PHP reserved/peak, memory_limit, system memory at start and now, level and sensor, empty stdout; -j 2 process killed by SIGKILL: coordinator E> with signal, last/peak process size and system memory');
 }
 
 function check_O11(): array {
