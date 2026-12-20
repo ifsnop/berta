@@ -74,7 +74,8 @@ passed on:
 | levels | `-s min,max,step` (the whole sweep; the levels to compute come on stdin) |
 | mode | `-1`, `-2`, `-u` |
 | maths | `-m NM`, `-c`, `--geopotential`, `--agl --dted DIR` |
-| output | `-z`, `-O DIR` (always, so every worker writes to the same folder), `-f` |
+| output | `-z`, `--no-legend`, `--mono-layout ORDER` (always), `-O DIR` (always, so every worker writes to the same folder), `-f` |
+| cache | `--cache-dir DIR` (always) |
 | minimum-altitude map | `--min-altitude=K` |
 | log level | `-q`, `-v` or `-vv` (nothing at the default level) |
 | role | `--trabajador=k/N` |

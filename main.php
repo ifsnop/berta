@@ -80,6 +80,7 @@ $config = array(
     ),
     'mode' => array('monoradar' => true, 'multiradar' => false, 'multiradar_unica' => false, 'list' => false), // monoradar, multiradar
     'disable-kmz' => false,
+    'leyenda' => true, // --no-legend la quita de los KMZ; no cambia las coberturas (no va en la firma de las cachés)
     'mono-layout' => 'both', // --mono-layout: MONO/<nivel>/ (level), MONO/<sensor>/ (sensor) o las dos (both)
     'jobs' => 1, // procesos en paralelo (-j); 'auto' = según núcleos y memoria
     'trabajador' => null, // "k/N" cuando este proceso es uno de los de -j (opción interna --trabajador)
@@ -329,6 +330,7 @@ function printHelp()
             ['-O, --output-dir DIR', 'Directorio de salida, con MONO/ y MULTI/ dentro (por defecto ./RESULTADOS).'],
             ['    --mono-layout ORDEN', 'Ficheros de cada radar en MONO/<nivel>/ (level), en MONO/<radar>/ (sensor) o en los dos (both, por defecto).'],
             ['-z, --disable-kmz', 'Escribe KML en vez de KMZ.'],
+            ['    --no-legend', 'No incluye la leyenda de colores en los KMZ.'],
             ['-f, --force', 'Ignora la caché y recalcula.'],
             ['    --cache-dir DIR', 'Directorio de la caché (por defecto ./cache).'],
             ['    --progress', 'Marcas de progreso por stdout (BERTA-NIVELES, BERTA-TRABAJANDO, BERTA-NIVEL-TERMINADO), para otros programas.'],
@@ -375,7 +377,7 @@ function programaPrincipal(array $config)
     $shortopts .= "q"; // sólo errores en el log
     $shortopts .= "v"; // más detalle en el log (-vv: depuración)
     $longopts = array("radar-list:", "max-range:", "monoradar", "multiradar", "unica", "force", "list", "radar-data:", "help", "steps:", "cone", "disable-kmz", "screening-file:", "jobs:", "trabajador:", "output-dir:", "min-altitude::", "palette:", "geopotential", "agl", "dted:", "quiet", "verbose",
-        "progress", "json", "cache-dir:", "rdb-dir:", "mono-layout:");
+        "progress", "json", "cache-dir:", "rdb-dir:", "mono-layout:", "no-legend");
     // getopt() ignora en silencio las opciones que no conoce y deja de leer en el primer argumento suelto (por
     // ejemplo "-r barajas paracuellos1" sin comillas también descartaba todo lo que venía detrás): se revisa antes
     $problemas = problemasArgumentos(array_slice($_SERVER['argv'] ?? array(), 1), $shortopts, $longopts);
@@ -526,6 +528,10 @@ function programaPrincipal(array $config)
             case 'disable-kmz':
                 $config['disable-kmz'] = true;
                 logger(NivelLog::Detalle, "Generación KMZ desactivada");
+                break;
+            case 'no-legend':
+                $config['leyenda'] = false;
+                logger(NivelLog::Detalle, "Leyenda de colores desactivada");
                 break;
             case 'j':
             case 'jobs':
@@ -915,10 +921,11 @@ function programaPrincipal(array $config)
 
             }
             $kml_mono = ("" === $kml_mono) ? "" : KML_create_folder('monoradar', $kml_mono);
-            // leyenda de colores por grado de cobertura, sólo dentro del KMZ; con -u sólo hay la unión y no hace falta
+            // leyenda de colores por grado de cobertura, sólo dentro del KMZ y sin --no-legend; con -u sólo hay la
+            // unión y no hace falta
             $kml_leyenda = "";
             $adjuntos = array();
-            if (!$config['disable-kmz'] && empty($config['mode']['multiradar_unica'])) {
+            if ($config['leyenda'] && !$config['disable-kmz'] && empty($config['mode']['multiradar_unica'])) {
                 $kml_leyenda = KML_leyenda_overlay();
                 $adjuntos[BERTA_LEYENDA_FICHERO] = KML_leyenda_png();
             }

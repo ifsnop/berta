@@ -95,6 +95,7 @@ $ITEMS = [
     ['W11', 'Web support', '--progress -2: BERTA-MULTI <fl> <step> <steps> markers between the last sensor and the end of each level, steps never going back, with -j 1 and -j 2', 'ProgresoNiveles::marcaMulti()', 'check_W11', false],
     ['W12', 'Web support', '-j hands out levels as processes become free: a slow level holds back only itself', 'ejecutarEnParalelo(), nivelesAProcesar()', 'check_W12', false],
     ['W13', 'Web support', 'FL000 over a sea exactly at the level: millimetre gaps (rounding) closed, so no flood of tiny rings', 'BERTA_HUECO_MINIMO_M', 'check_W13', false],
+    ['W14', 'Web support', '--no-legend: KMZ without the legend image and its ScreenOverlay (multi-radar and minimum altitude map), the rest identical, also with -j', 'KML_leyenda_overlay()', 'check_W14', false],
     ['W10', 'Web support', 'x.rdb (with a primary) and x-psr.rdb: x-psr always comes from x-psr.rdb, with an N> warning naming both, in -l and the calculation', 'fusionarSensores()', 'check_W10', false],
     ['R1', 'Regression', 'Coverage matches the PREDICT reference GeoTIFFs (tests/predict/cases.json)', 'tests/predict_geotiff_compare.php', 'check_R1', false],
     ['Q1', 'Open question', 'What are the PREDICT screening points? (decides E4) — answered', 'manual', 'check_Q', false],
@@ -1622,6 +1623,66 @@ function check_W13(): array {
     preg_match('#<description>.*?Área.*?([\d.]+,\d) km#s', $kml, $m);
     return $anillos <= 10 ? res('FIXED', sprintf('synthetic sea at FL000: %d rings (%.1f s), area %s km²', $anillos, $r[3], $m[1] ?? '?'))
         : res('OPEN', sprintf('synthetic sea at FL000: %d rings (%.1f s): millimetre gaps not closed', $anillos, $r[3]));
+}
+
+/** KMZ bajo $dir: ruta relativa => ['kml' => texto, 'otros' => nombres de los demás ficheros del ZIP]. */
+function kmz_contenidos(string $dir): array {
+    $res = [];
+    foreach (files_under($dir, '/\.kmz$/i') as $f) {
+        $zip = new ZipArchive();
+        if (true !== $zip->open($f)) continue;
+        $e = ['kml' => '', 'otros' => []];
+        for ($i = 0; $i < $zip->numFiles; $i++) {
+            $n = (string) $zip->getNameIndex($i);
+            if (str_ends_with($n, '.kml')) $e['kml'] .= $zip->getFromIndex($i); else $e['otros'][] = $n;
+        }
+        $zip->close();
+        $res[substr($f, strlen($dir) + 1)] = $e;
+    }
+    return $res;
+}
+
+function check_W14(): array {
+    if (!class_exists('ZipArchive')) return res('SKIPPED', 'php-zip not installed: KMZ output cannot be exercised here');
+    $ws = workspace('W14');
+    $bad = [];
+    $cache = fn(): array => array_map('sha1_file', array_combine($l = files_under("$ws/cache", '/./'), $l));
+    $ejecuta = function (array $args) use ($ws, &$bad): array {
+        rmtree("$ws/RESULTADOS");
+        $r = berta($ws, array_merge(['-r', 'barajas paracuellos1'], $args));
+        if (crashed($r)) $bad[] = implode(' ', $args) . ": run failed (code {$r[0]})";
+        return kmz_contenidos("$ws/RESULTADOS");
+    };
+    // [argumentos, ficheros que llevan leyenda, su imagen, cuántos]
+    $casos = [
+        [['-2', '-s', '100'], '#^MULTI/#', 'leyenda.png', 1],
+        [['-2', '-s', '100,120,20'], '#^MULTI/#', 'leyenda.png', 2],
+        [['-1', '-s', '100,120,20', '--min-altitude'], '#altitud-minima#', 'leyenda-altitud.png', 2],
+    ];
+    foreach ($casos as [$args, $patron, $imagen, $esperados]) {
+        $texto = implode(' ', $args);
+        $con = $ejecuta($args);
+        $antes = $cache();
+        $conLeyenda = array_filter($con, fn($e) => $e['otros'] === [$imagen] && 1 === substr_count($e['kml'], '<ScreenOverlay>') && str_contains($e['kml'], $imagen));
+        if (count($conLeyenda) !== $esperados || $conLeyenda !== array_filter($con, fn($f) => 1 === preg_match($patron, $f), ARRAY_FILTER_USE_KEY)) {
+            $bad[] = "$texto: legend in " . (implode(' ', array_keys($conLeyenda)) ?: 'no file') . " (expected $esperados)";
+        }
+        // lo que debe quedar: los mismos ficheros y el mismo KML, sin el ScreenOverlay ni la imagen
+        $sin = array_map(fn($e) => ['kml' => preg_replace('#  <ScreenOverlay>.*?</ScreenOverlay>\R#s', '', $e['kml']), 'otros' => []], $con);
+        foreach (['1', '2'] as $j) {
+            $hay = $ejecuta(array_merge($args, ['--no-legend', '-j', $j]));
+            if (array_keys($hay) !== array_keys($sin)) { $bad[] = "$texto --no-legend -j $j: different files"; continue; }
+            foreach ($hay as $f => $e) {
+                if ($e['otros'] || str_contains($e['kml'], 'ScreenOverlay') || str_contains($e['kml'], $imagen)) $bad[] = "$texto --no-legend -j $j: legend still in $f";
+                elseif ($e !== $sin[$f]) $bad[] = "$texto --no-legend -j $j: $f differs in more than the legend";
+            }
+        }
+        if ($cache() !== $antes) $bad[] = "$texto --no-legend: the cache files changed";
+    }
+    foreach ([['-1'], ['-u'], ['-2', '-z']] as $modo) $ejecuta(array_merge($modo, ['-s', '100', '--no-legend'])); // sin efecto, exit 0
+    rmtree("$ws/RESULTADOS");
+    return $bad ? res('OPEN', implode('; ', $bad))
+        : res('FIXED', 'multi-radar and minimum altitude KMZ: legend by default; with --no-legend no image nor ScreenOverlay and the rest identical (-j 1 and -j 2), same cache files; accepted with -1, -u and -2 -z');
 }
 
 function check_R1(): array {
