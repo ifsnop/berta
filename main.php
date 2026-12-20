@@ -17,12 +17,16 @@ const BERTA_MAX_WALL_HEIGHT = 32714.4; // máxima altitud de la pared que marca 
 const BERTA_FEET_TO_METERS = 0.3048; // pie internacional (antes 0.30480370641307 = 1/3.2808)
 const BERTA_RAMER_DOUGLAS_PEUCKER_PRECISION = 0.000001;
 const BERTA_SUBDIVISION_RADIAL_NM = 10.0; // longitud máxima de un lado radial antes de subdividirlo (NM)
+// Huecos más cortos que esto entre dos intervalos cubiertos de un mismo acimut se cierran. A FL000 los nodos del mar
+// quedan sobre el nivel con r² − W² = ±1 ulp y dejan huecos de milímetros, uno por nodo: cientos de miles de anillos
+// de ~1 mm de ancho (sierraespuna: 266.649 anillos y memoria agotada; cerrándolos, 134 anillos y +0,0035 % de área).
+const BERTA_HUECO_MINIMO_M = 1.0;
 const BERTA_PROGRESO_SEGUNDOS = 5.0; // como mucho una línea de progreso cada tantos segundos en los pasos largos
 // Depuración de calculaAnguloMaximaCobertura(): 7 líneas D> por llamada (una llamada por acimut y nivel)
 const BERTA_DEBUG_ANGULO_MAXIMO = false;
 // Versión del formato y del cálculo de la caché monoradar: incrementarla cuando cambie el cálculo de
 // coberturas invalida todas las cachés existentes (forma parte de la firma, ver firmaCacheMono()).
-const BERTA_VERSION_CACHE = 2;
+const BERTA_VERSION_CACHE = 3; // 3: huecos de menos de BERTA_HUECO_MINIMO_M cerrados
 
 // INCLUSIÓN DE FICHEROS
 require_once('inc.cargarScreening.php');
@@ -741,12 +745,9 @@ function programaPrincipal(array $config)
     }
 
     $progreso = new ProgresoNiveles($niveles, 1, $config['trabajador'], $config['progreso']);
-    $nivelAnterior = null; // el nivel anterior se da por terminado al empezar el siguiente: el cuerpo tiene varios continue
-    for ($fl = $config['fl']['min']; $fl <= $config['fl']['max']; $fl += $config['fl']['step']) {
-        if (null !== $nivelAnterior) {
-            $progreso->terminado($nivelAnterior);
-        }
-        $nivelAnterior = $fl;
+    // todos los niveles o, en un proceso de -j, los que le da el coordinador; cada uno se da por terminado al pedir
+    // el siguiente (el cuerpo tiene varios continue)
+    foreach (nivelesAProcesar($config, $progreso) as $fl) {
         $nivelVuelo = codigoNivel($fl); // "005" o, con --agl, "AGL00500ft": directorios y fichero multiradar
         logger(NivelLog::Detalle, "Generando nivel " . KML_formato_nivel($fl));
         $progreso->trabajando($fl);
@@ -939,9 +940,6 @@ function programaPrincipal(array $config)
             );
             KML_write($directorioMulti, $nivelVuelo, $kml_global, $config['disable-kmz'], $adjuntos);
         }
-    }
-    if (null !== $nivelAnterior) {
-        $progreso->terminado($nivelAnterior);
     }
     if (null === $config['trabajador']) {
         altitudMinimaGenerar($config, $directorioMulti);

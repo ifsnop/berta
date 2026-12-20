@@ -100,8 +100,22 @@ function multicobertura(array &$coberturas, int $fl, array $calculoMode, int $al
     $flWithPad = codigoNivel($fl);
     $radarWithFl = implode(',', $sensores) . "-" . $flWithPad;
 
+	// avance para --progress y -j (BERTA_MARCA_MULTI): un paso por radar del refinamiento y otros tantos repartidos
+	// entre los grados de cobertura; nunca retrocede (con la caché, el refinamiento salta de una vez)
+	$pasos = 2 * count($sensores);
+	$ultimoPaso = -1;
+	$avance = function (int $paso) use ($fl, $pasos, &$ultimoPaso): void {
+		if ($paso > $ultimoPaso) {
+			ProgresoNiveles::marcaMulti($fl, $paso, $pasos);
+			$ultimoPaso = $paso;
+		}
+	};
+	$avance(0);
+	$alAvanzar = fn(int $radar) => $avance($radar);
+
 	// celdas = zonas cubiertas exactamente por un conjunto de radares, más la unión de todos
-	$refinado = multi_refinamiento($mr_polygons, $flWithPad);
+	$refinado = multi_refinamiento($mr_polygons, $flWithPad, $alAvanzar);
+	$avance(count($sensores));
 
 	// zona con al menos $alMenos radares: la unión de las celdas de ese grado o más, que no se solapan
 	if ($alMenos >= 1) {
@@ -163,10 +177,12 @@ function multicobertura(array &$coberturas, int $fl, array $calculoMode, int $al
 
 	// si se selecciona única, sólo se genera la única y se vuelve.
 	if (isset($calculoMode['multiradar_unica']) && true === $calculoMode['multiradar_unica']) {
+		$avance($pasos);
 		return $kml_unica;
 	}
 
 	$timerCapas = microtime(true);
+	$gradoHecho = 0;
 	foreach ($celdas_por_nivel as $numero_solape => $celdas) {
 		$coverageNames_fixed = ($numero_solape >= count($coverageNames)) ? "de más de {$numero_solape}" : $coverageNames[$numero_solape];
 		logger(NivelLog::Detalle, "Cobertura $coverageNames_fixed: " . count($celdas) . " zonas");
@@ -196,6 +212,8 @@ function multicobertura(array &$coberturas, int $fl, array $calculoMode, int $al
 		), $tabla_resumen);
 		$union_coverage_per_level_KML[$numero_solape] = KML_normalized2KML($normalized, $numero_solape, [(string) $numero_solape], $fl,
 			modoAltitudKML(), $descripcion);
+		$gradoHecho++;
+		$avance(count($sensores) + intdiv($gradoHecho * count($sensores), count($celdas_por_nivel)));
 	}
 	logger(NivelLog::Detalle, "Capas multiradar " . textoNivel($fl) . ": " . count($celdas_por_nivel) . " niveles, " . count($refinado['celdas']) .
 		" zonas, " . sprintf('%.2f', microtime(true) - $timerCapas) . "s");
@@ -278,7 +296,7 @@ function multicobertura(array &$coberturas, int $fl, array $calculoMode, int $al
  * @param array<string, MR\Polygon> $mr_polygons polígono de cada sensor
  * @return array{celdas: array<string, MR\Polygon>, union: MR\Polygon} celdas: "a,b" => zona cubierta exactamente por a y b
  */
-function multi_refinamiento(array $mr_polygons, string $flWithPad): array
+function multi_refinamiento(array $mr_polygons, string $flWithPad, ?callable $alAvanzar = null): array
 {
 	ksort($mr_polygons);
 	// BERTA_MULTI_CACHE_VERSION: los resultados de antes de normalizar las entradas (multi_refinar) no se reutilizan
@@ -294,7 +312,7 @@ function multi_refinamiento(array $mr_polygons, string $flWithPad): array
 		}
 	}
 
-	$resultado = multi_refinar($mr_polygons, $flWithPad);
+	$resultado = multi_refinar($mr_polygons, $flWithPad, $alAvanzar);
 	crearCarpetaResultados($ruta);
 	if (!escribirCache($fichero, serialize($resultado))) {
 		logger(NivelLog::Aviso, "No se pudo guardar la caché multiradar >{$fichero}<");
@@ -340,7 +358,7 @@ function normalizarEntradasBarrido(array $mr_polygons): array
  * @param array<string, MR\Polygon> $mr_polygons polígono de cada sensor
  * @return array{celdas: array<string, MR\Polygon>, union: MR\Polygon}
  */
-function multi_refinar(array $mr_polygons, string $flWithPad): array
+function multi_refinar(array $mr_polygons, string $flWithPad, ?callable $alAvanzar = null): array
 {
 	ksort($mr_polygons);
 	$timer = microtime(true);
@@ -407,6 +425,9 @@ function multi_refinar(array $mr_polygons, string $flWithPad): array
 		}
 		$celdas = $nuevas;
 		$cajas = $nuevasCajas;
+		if (null !== $alAvanzar) {
+			$alAvanzar($numeroRadar); // avance para --progress y -j (BERTA_MARCA_MULTI)
+		}
 		if ($numeroRadar < $totalRadares) {
 			$progreso("radar {$numeroRadar}/{$totalRadares} ({$sensor}), " . count($celdas) . " zonas");
 		}

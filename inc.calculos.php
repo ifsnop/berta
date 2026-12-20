@@ -410,7 +410,9 @@ function poligonos_desde_intervalos(array $radar, array $intervalos): array
     }
     $paso = 360.0 / $N;
 
-    // ordenar y fusionar intervalos que se tocan dentro de cada acimut
+    // ordenar y fusionar intervalos que se tocan dentro de cada acimut, o entre los que queda un hueco de menos de
+    // BERTA_HUECO_MINIMO_M: es el redondeo de un nodo que está justo sobre el nivel (el mar a FL000), no un hueco real
+    $hueco = BERTA_HUECO_MINIMO_M / BERTA_MILLA_NAUTICA_EN_METROS;
     $bins = array();
     for ($j = 0; $j < $N; $j++) {
         $iv = $intervalos[$j] ?? array();
@@ -419,7 +421,7 @@ function poligonos_desde_intervalos(array $radar, array $intervalos): array
         foreach ($iv as [$s, $e]) {
             if ($e <= $s) continue;
             $u = count($fusion) - 1;
-            if ($u >= 0 && $s <= $fusion[$u][1]) $fusion[$u][1] = max($fusion[$u][1], $e);
+            if ($u >= 0 && $s <= $fusion[$u][1] + $hueco) $fusion[$u][1] = max($fusion[$u][1], $e);
             else $fusion[] = [$s, $e];
         }
         $bins[$j] = $fusion;
