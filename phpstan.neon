@@ -8,6 +8,7 @@ parameters:
         - ./inc.cargarScreening.php
         - ./inc.auxiliares.php
         - ./inc.cargarCoordenadas.php
+        - ./inc.filtros.php
         - ./inc.guardar.php
         - ./inc.multiCalculos.php
     excludePaths:

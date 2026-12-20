@@ -57,6 +57,24 @@ Multi-radar KMZ files include a colour legend. `--no-legend` leaves it out, here
 map below; the rest of the KMZ is the same. There is never a legend with `-z` (plain KML), in single-radar files or in
 the multi-radar files of `-u`, and the option is accepted there without effect.
 
+## Filters
+
+`-F` removes sectors from a radar's coverage (slant range, azimuth and flight levels), defined in text files next to
+its `.rdb`. A radar can have several and each run uses at most one per radar:
+
+```
+# paracuellos1.filter-sur: rho_ini, rho_fin (NM), theta_ini, theta_fin (degrees), fl_ini, fl_fin
+20, 60, 350, 30, 0, 100
+```
+
+```
+php main.php -2 -r "barajas paracuellos1" -s 50,300,10 -F "paracuellos1.filter-sur"
+```
+
+The sectors are also missing from the multi-radar output and the minimum coverage altitude map. The cache keeps the
+unfiltered coverage, so changing the filter does not compute the radar again. `-l --json` lists the filters of each
+radar. Not combined with `--agl`. File format, rules and contract for other programs: [docs/filters.md](docs/filters.md).
+
 ## Minimum Coverage Altitude Map
 
 With a flight-level sweep, `--min-altitude[=K]` writes a single map where every point is coloured by the **lowest level of the sweep at which it has coverage**. It is the vector equivalent of PREDICT's minimum visible heights.

@@ -39,6 +39,7 @@ require_once('inc.multiCalculos.php');
 require_once('inc.paralelo.php');
 require_once('inc.altitudMinima.php');
 require_once('inc.agl.php');
+require_once('inc.filtros.php');
 require_once('vendor/autoload.php');
 
 use Ifsnop\MartinezRueda as MR;
@@ -67,6 +68,8 @@ $config = array(
     'radar-data' => "spain.tsk/",
     'fl' => array('min' => 1, 'max' => 400, 'step' => 1),
     'cone' => false,
+    'filtros-pedidos' => array(), // -F: nombres de los filtros, tal como se piden
+    'filtros' => array(), // sensor => filtro ya leído (seleccionarFiltros()), ver inc.filtros.php
     'geopotencial' => false, // --geopotential (experimental): FL como altitud geopotencial ISA, ver alturaNivelMetros()
     'agl' => false, // --agl: niveles de -s en pies sobre el terreno, ver inc.agl.php
     'dted' => getenv('BERTA_DTED') ?: null, // --dted: raíz del DTED de PREDICT (level{0,1,2}/srtm.dt{N}/dted o un árbol DTED)
@@ -117,8 +120,10 @@ function rutasSalida(array $rutas, string $directorio): array
 /**
  * Opciones del cálculo que cambian el resultado, para el nombre y la descripción del documento KML:
  * etiqueta corta (en el nombre) => texto largo (en la descripción). Vacío si no hay ninguna.
+ *
+ * @param string[] $sensores sensores del documento: sólo se citan los filtros (-F) que son suyos
  */
-function etiquetasOpciones(array $config, bool $multi): array
+function etiquetasOpciones(array $config, bool $multi, array $sensores): array
 {
     $etiquetas = array();
     if ($config['cone']) {
@@ -133,6 +138,12 @@ function etiquetasOpciones(array $config, bool $multi): array
     }
     if ($multi && !empty($config['mode']['multiradar_unica'])) {
         $etiquetas['única'] = "sólo la cobertura única (unión de todos los radares)";
+    }
+    $filtros = array_column(array_intersect_key($config['filtros'], array_flip($sensores)), 'nombre');
+    if ($filtros) {
+        sort($filtros);
+        $etiquetas[1 == count($filtros) ? "filtro {$filtros[0]}" : count($filtros) . " filtros"] =
+            (1 == count($filtros) ? "filtro " : "filtros ") . implode(" y ", $filtros);
     }
     return $etiquetas;
 }
@@ -317,6 +328,7 @@ function printHelp()
             ['-2, --multiradar', 'Cobertura conjunta de los radares de -r. Sin -1, no escribe la de cada radar.'],
             ['-u, --unica', 'Con -2, añade una capa única con todas juntas.'],
             ['-c, --cone', 'Resta el cono de silencio definido en el .rdb.'],
+            ['-F, --filter "f1 f2"', 'Quita de la cobertura los sectores de estos filtros, uno por radar como mucho: ficheros <radar>.filter o <radar>.filter-<nombre> junto al .rdb. No con --agl.'],
             ['    --agl', 'Alturas sobre el terreno: -s en pies AGL y KML relativeToGround. Solo screenings versión 2; no con --geopotential ni --min-altitude.'],
             ['    --dted DIR', 'DTED de PREDICT para --agl: level{0,1,2}/ srtm.dt{N}/dted o un árbol DTED (por defecto $BERTA_DTED).'],
             ['    --geopotential', 'Experimental: cada FL es una altitud geopotencial ISA, calculada a su altitud geométrica como PREDICT. Usa los mismos directorios de salida: sepáralo con -O.'],
@@ -370,6 +382,7 @@ function programaPrincipal(array $config)
     $shortopts .= "h"; // help
     $shortopts .= "s:"; // steps
     $shortopts .= "c"; // cálculo del cono
+    $shortopts .= "F:"; // filtros de cobertura
     $shortopts .= "z"; // desactiva kmz y genera kml
     $shortopts .= "k:"; // lee directamente un fichero de screening sin usar radar database
     $shortopts .= "j:"; // procesos en paralelo
@@ -377,7 +390,7 @@ function programaPrincipal(array $config)
     $shortopts .= "q"; // sólo errores en el log
     $shortopts .= "v"; // más detalle en el log (-vv: depuración)
     $longopts = array("radar-list:", "max-range:", "monoradar", "multiradar", "unica", "force", "list", "radar-data:", "help", "steps:", "cone", "disable-kmz", "screening-file:", "jobs:", "trabajador:", "output-dir:", "min-altitude::", "palette:", "geopotential", "agl", "dted:", "quiet", "verbose",
-        "progress", "json", "cache-dir:", "rdb-dir:", "mono-layout:", "no-legend");
+        "progress", "json", "cache-dir:", "rdb-dir:", "mono-layout:", "no-legend", "filter:");
     // getopt() ignora en silencio las opciones que no conoce y deja de leer en el primer argumento suelto (por
     // ejemplo "-r barajas paracuellos1" sin comillas también descartaba todo lo que venía detrás): se revisa antes
     $problemas = problemasArgumentos(array_slice($_SERVER['argv'] ?? array(), 1), $shortopts, $longopts);
@@ -458,6 +471,14 @@ function programaPrincipal(array $config)
             case 'c':
                 $config['cone'] =  true;
                 logger(NivelLog::Detalle, "Implementando cálculo del cono de silencio en cobertura");
+                break;
+            case 'F':
+            case 'filter':
+                $config['filtros-pedidos'] = is_string($value) ? preg_split('/\s+/', $value, -1, PREG_SPLIT_NO_EMPTY) : array();
+                if (!$config['filtros-pedidos'] || (isset($options['F']) && isset($options['filter']))) {
+                    logger(NivelLog::Error, "-F necesita los nombres de los filtros, entre comillas y una sola vez: -F \"radar1.filter radar2.filter-sur\"");
+                    exit(-1);
+                }
                 break;
             case 'agl':
                 $config['agl'] = true;
@@ -656,6 +677,10 @@ function programaPrincipal(array $config)
             logger(NivelLog::Error, "--min-altitude no está disponible todavía con --agl");
             exit(-1);
         }
+        if ($config['filtros-pedidos']) {
+            logger(NivelLog::Error, "Los filtros (-F) no están disponibles con --agl: sus sectores se definen por nivel de vuelo");
+            exit(-1);
+        }
         if (null === $config['dted']) {
             logger(NivelLog::Error, "--agl necesita el DTED de PREDICT: --dted /ruta o la variable de entorno BERTA_DTED");
             exit(-1);
@@ -708,6 +733,16 @@ function programaPrincipal(array $config)
             logger(NivelLog::Error, "El sensor $sensor no está configurado en la bbdd del SASS-C");
             exit(-1);
         }
+    }
+    try {
+        $config['filtros'] = seleccionarFiltros($config['filtros-pedidos'], $infoCoral, $config['sensores']);
+    } catch (\InvalidArgumentException $e) {
+        logger(NivelLog::Error, $e->getMessage());
+        exit(-1);
+    }
+    foreach ($config['filtros'] as $sensor => $filtro) {
+        logger(null === $config['trabajador'] ? NivelLog::Info : NivelLog::Detalle,
+            "Filtro de {$sensor}: {$filtro['nombre']} (" . count($filtro['sectores']) . (1 == count($filtro['sectores']) ? " sector)" : " sectores)"));
     }
 
     if (!file_exists(directorioCache()) && !is_dir(directorioCache())) {
@@ -827,6 +862,17 @@ function programaPrincipal(array $config)
                 // si se ha forzado el alcance, la caché está invalidada automáticamente.
             }
 
+            // filtro de -F: después de la caché, que guarda siempre la cobertura sin filtrar. Todo lo que sigue
+            // (KML monoradar, multiradar y altitud mínima) usa la cobertura recortada
+            $sectores = isset($config['filtros'][$sensor]) ? sectoresEnNivel($config['filtros'][$sensor]['sectores'], $fl) : array();
+            if ($sectores && tieneCobertura($coberturas[$sensor]['polygons'])) {
+                $alcance = (-1 != $config['max-range']) ? $config['max-range']
+                    : (float) $infoCoral[$sensor][str_ends_with($sensor, "-psr") ? 'primaryMaximumRange' : 'secondaryMaximumRange'];
+                $coberturas[$sensor]['polygons'] = recortarConFiltro($coberturas[$sensor]['polygons'], $infoCoral[$sensor], $sectores,
+                    alturaNivelMetros($fl), $alcance);
+                logger(NivelLog::Detalle, "Aplicado el filtro {$config['filtros'][$sensor]['nombre']} a " . textoNivel($fl) . ": " . count($sectores) . " sector(es)");
+            }
+
             // Un nivel sin cobertura no genera KML, esté por encima o por debajo del radar. Cubre también
             // cachés antiguas con [] o [[]] y una caché ilegible (json_decode devuelve null).
             if (!tieneCobertura($coberturas[$sensor]['polygons'])) {
@@ -847,7 +893,7 @@ function programaPrincipal(array $config)
                 $coberturas[$sensor]['kml'] = KML_normalized2KML($coberturas[$sensor]['normalized'], 1, [$sensor], $fl,
                     modoAltitudKML(), $descripcion);
 
-                $opciones = etiquetasOpciones($config, false);
+                $opciones = etiquetasOpciones($config, false, array($sensor));
                 $kml = KML_generate_full_kml(
                     $coberturas[$sensor]['kml'],
                     KML_nombre_documento($sensor, $fl, array_keys($opciones)),
@@ -931,7 +977,7 @@ function programaPrincipal(array $config)
             }
             // el nombre del conjunto es el de su directorio (nombres cortos, con hash si dos conjuntos coinciden),
             // para poder asociar cada KML cargado en Google Earth con su carpeta
-            $opciones = etiquetasOpciones($config, true);
+            $opciones = etiquetasOpciones($config, true, $config['sensores']);
             $radaresUnicos = array_values(array_unique($config['sensores']));
             sort($radaresUnicos);
             $kml_global = KML_generate_full_kml(

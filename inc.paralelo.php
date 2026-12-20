@@ -253,6 +253,7 @@ function argumentosTrabajador(array $config, int $k, int $n): array
     if (-1 != $config['max-range']) array_push($args, '-m', (string) $config['max-range']);
     if ($config['force']) $args[] = '-f';
     if ($config['cone']) $args[] = '-c';
+    if ($config['filtros']) array_push($args, '-F', implode(' ', array_column($config['filtros'], 'nombre')));
     if ($config['geopotencial']) $args[] = '--geopotential';
     if ($config['agl']) array_push($args, '--agl', '--dted', (string) $config['dted']);
     if ($config['disable-kmz']) $args[] = '-z';
