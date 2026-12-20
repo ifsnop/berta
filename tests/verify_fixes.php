@@ -92,6 +92,9 @@ $ITEMS = [
     ['W7', 'Web support', 'Listing an empty radar directory is not an error ([] with --json, a "no radars" line without); a missing one is', 'getRadars(), -l', 'check_W7', false],
     ['W8', 'Web support', 'A calculation in a directory with no .rdb fails (E>, exit != 0, empty stdout) instead of exiting 0', 'getRadars()', 'check_W8', false],
     ['W9', 'Web support', '--mono-layout level|sensor|both: single-radar files only in MONO/<level>/, only in MONO/<sensor>/ or both (default), also with -j', 'rutasMono()', 'check_W9', false],
+    ['W11', 'Web support', '--progress -2: BERTA-MULTI <fl> <step> <steps> markers between the last sensor and the end of each level, steps never going back, with -j 1 and -j 2', 'ProgresoNiveles::marcaMulti()', 'check_W11', false],
+    ['W12', 'Web support', '-j hands out levels as processes become free: a slow level holds back only itself', 'ejecutarEnParalelo(), nivelesAProcesar()', 'check_W12', false],
+    ['W13', 'Web support', 'FL000 over a sea exactly at the level: millimetre gaps (rounding) closed, so no flood of tiny rings', 'BERTA_HUECO_MINIMO_M', 'check_W13', false],
     ['W10', 'Web support', 'x.rdb (with a primary) and x-psr.rdb: x-psr always comes from x-psr.rdb, with an N> warning naming both, in -l and the calculation', 'fusionarSensores()', 'check_W10', false],
     ['R1', 'Regression', 'Coverage matches the PREDICT reference GeoTIFFs (tests/predict/cases.json)', 'tests/predict_geotiff_compare.php', 'check_R1', false],
     ['Q1', 'Open question', 'What are the PREDICT screening points? (decides E4) — answered', 'manual', 'check_Q', false],
@@ -1258,7 +1261,7 @@ function check_S4(): array {
 function marcas_progreso(string $stdout): array {
     $marcas = []; $otras = [];
     foreach (preg_split('/\R/', trim($stdout), -1, PREG_SPLIT_NO_EMPTY) as $l) {
-        if (preg_match('/^BERTA-(NIVELES|TRABAJANDO|NIVEL-TERMINADO)( .*)?$/', $l, $m)) $marcas[] = [$m[1], array_values(array_filter(explode(' ', trim($m[2] ?? '')), 'strlen'))];
+        if (preg_match('/^BERTA-(NIVELES|TRABAJANDO|NIVEL-TERMINADO|MULTI)( .*)?$/', $l, $m)) $marcas[] = [$m[1], array_values(array_filter(explode(' ', trim($m[2] ?? '')), 'strlen'))];
         else $otras[] = $l;
     }
     return [$marcas, $otras];
@@ -1536,6 +1539,89 @@ function check_W10(): array {
     rmtree($base);
     return $bad ? res('OPEN', implode('; ', $bad))
         : res('FIXED', 'paracuellos1.rdb (primary) + paracuellos1-psr.rdb, same dir or subdir, both creation orders: -l and the calculation (-j 1 and 2) use paracuellos1-psr.rdb, with an N> naming both');
+}
+
+function check_W11(): array {
+    $ws = workspace('W11');
+    $bad = [];
+    $args = ['-2', '-r', 'barajas paracuellos1 valladolid', '-s', '100,120,10', '-z', '-f'];
+    $r = berta($ws, $args);
+    if (crashed($r) || '' !== trim($r[1])) $bad[] = 'without --progress: failed or stdout not empty';
+    $r = berta($ws, array_merge($args, ['-j', '2']));
+    if (crashed($r) || '' !== trim($r[1])) $bad[] = '-j 2 without --progress: failed or stdout not empty';
+    foreach (['1', '2'] as $j) {
+        $r = berta($ws, array_merge($args, ['--progress', '-j', $j]));
+        if (crashed($r)) { $bad[] = "-j $j: run failed (code {$r[0]})"; continue; }
+        [$marcas, $otras] = marcas_progreso($r[1]);
+        if ($otras) $bad[] = "-j $j: stdout lines that are not markers: " . $otras[0];
+        foreach ([100, 110, 120] as $fl) {
+            $ultimoSensor = null; $fin = null; $pasos = [];
+            foreach ($marcas as $i => [$tipo, $v]) {
+                if ((int) ($v[0] ?? -1) !== $fl) continue;
+                if ($tipo === 'TRABAJANDO' && isset($v[1])) $ultimoSensor = $i;
+                if ($tipo === 'NIVEL-TERMINADO') $fin = $i;
+                if ($tipo === 'MULTI') $pasos[$i] = [(int) $v[1], (int) $v[2]];
+            }
+            if (!$pasos) { $bad[] = "-j $j FL$fl: no BERTA-MULTI"; continue; }
+            if (min(array_keys($pasos)) < $ultimoSensor || null === $fin || max(array_keys($pasos)) > $fin) $bad[] = "-j $j FL$fl: BERTA-MULTI outside last sensor .. level finished";
+            $p = array_column(array_values($pasos), 0); $total = array_unique(array_column(array_values($pasos), 1));
+            $orden = $p; sort($orden);
+            if ($p !== $orden || count(array_unique($p)) !== count($p)) $bad[] = "-j $j FL$fl: steps go back or repeat: " . implode(',', $p);
+            if (1 !== count($total) || 0 !== $p[0] || end($p) !== reset($total)) $bad[] = "-j $j FL$fl: steps " . implode(',', $p) . ' of ' . implode('/', $total);
+        }
+    }
+    return $bad ? res('OPEN', implode('; ', array_unique($bad)))
+        : res('FIXED', 'every multi-radar level has BERTA-MULTI from 0 to <steps>, increasing, between its last sensor and BERTA-NIVEL-TERMINADO, with -j 1 and -j 2; nothing on stdout without --progress');
+}
+
+function check_W12(): array {
+    $ws = workspace('W12');
+    $bad = [];
+    // FL100 tarda 6 s más a propósito (BERTA_RETRASO_NIVEL, sólo para pruebas): con el reparto fijo de antes, su
+    // proceso tenía otros 4 niveles esperando; ahora el otro proceso hace todos los demás mientras tanto
+    $r = berta($ws, ['-r', 'barajas', '-s', '100,180,10', '-z', '-f', '-j', '2', '--progress'], 300, 'main.php', ['BERTA_RETRASO_NIVEL' => '100:6']);
+    if (crashed($r)) return res('ERROR', "run failed (code {$r[0]})");
+    $fin = [];
+    foreach (marcas_progreso($r[1])[0] as [$tipo, $v]) if ($tipo === 'NIVEL-TERMINADO') $fin[] = (int) $v[0];
+    $todos = $fin; sort($todos);
+    if ($todos !== range(100, 180, 10)) $bad[] = 'finished levels ' . implode(',', $fin);
+    elseif (100 !== end($fin)) $bad[] = 'the slow FL100 did not finish last: ' . implode(',', $fin);
+    // un nivel que falla para la ejecución y la lista de niveles sin terminar incluye los no repartidos
+    rmtree("$ws/RESULTADOS"); mkdir("$ws/RESULTADOS/MONO", 0775, true); touch("$ws/RESULTADOS/MONO/120");
+    $r = berta($ws, ['-r', 'barajas', '-s', '100,180,10', '-z', '-f', '-j', '2', '--mono-layout', 'level']);
+    if ($r[0] === 0 || !preg_match('/Niveles sin terminar \((\d+)\): ([\d ]+)/', $r[2], $m)) $bad[] = "a failing level did not stop the run (code {$r[0]})";
+    elseif (!in_array('120', explode(' ', trim($m[2])), true) || !in_array('180', explode(' ', trim($m[2])), true)) $bad[] = "unfinished list misses levels: {$m[2]}";
+    rmtree("$ws/RESULTADOS");
+    return $bad ? res('OPEN', implode('; ', $bad))
+        : res('FIXED', 'with FL100 slowed down, -j 2 finishes ' . implode(',', $fin) . ' (FL100 last); a failing level stops the run and lists the levels not done, handed out or not');
+}
+
+function check_W13(): array {
+    global $ROOT;
+    $ws = workspace('W13', true);
+    // radar sintético en un cerro de 500 m con una franja de mar con nodos cada ~20 m a -6e-12 m, como los screenings
+    // de PREDICT (sierraespuna): a FL000 cada nodo queda sobre el nivel por ±1 ulp y deja un hueco de milímetros
+    $d = "$ws/spain.tsk/radar_data.rbk";
+    mt_srand(7);
+    $f = fopen("$d/zmar.scr", 'w');
+    fwrite($f, "Site ZMAR\nk_factor 1.33333\nMethod 135\nTowerHeight 10\nRange 0\nTerrainHeight 500\n360\n");
+    for ($a = 0; $a < 360; $a++) {
+        $n = [[0.0, '500'], [0.0005, '0']];
+        for ($c = 0.001; $c < 0.010; $c += 0.0005) $n[] = [$c, '0'];
+        for ($c = 0.010; $c < 0.0115; $c += 2.4e-6 * (0.6 + 0.8 * mt_rand() / mt_getrandmax())) $n[] = [$c, '-6.0111915445304476E-12'];
+        for ($c = 0.012; $c < 0.035; $c += 0.0005) $n[] = [$c, '0'];
+        fwrite($f, "AZIMUTH $a\n" . count($n) . "\n");
+        foreach ($n as [$c, $h]) fwrite($f, '  ( ' . sprintf('%.17g', $c) . " | $h )\n");
+    }
+    fclose($f);
+    rdb_variant("$ROOT/spain.tsk/radar_data.rbk/barajas.rdb", "$d/zmar.rdb", ['screening' => realpath("$d/zmar.scr"), 'secondaryMaximumRange' => '100']);
+    $r = berta($ws, ['-r', 'zmar', '-s', '0', '-z', '-f'], 600);
+    $kml = mono_kml($ws, 'zmar', 0);
+    if (crashed($r) || null === $kml) return res('ERROR', "zmar FL000 failed (code {$r[0]})");
+    $anillos = substr_count($kml, '<LinearRing>');
+    preg_match('#<description>.*?Área.*?([\d.]+,\d) km#s', $kml, $m);
+    return $anillos <= 10 ? res('FIXED', sprintf('synthetic sea at FL000: %d rings (%.1f s), area %s km²', $anillos, $r[3], $m[1] ?? '?'))
+        : res('OPEN', sprintf('synthetic sea at FL000: %d rings (%.1f s): millimetre gaps not closed', $anillos, $r[3]));
 }
 
 function check_R1(): array {

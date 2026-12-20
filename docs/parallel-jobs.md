@@ -1,7 +1,7 @@
 # Parallel flight levels (`-j N`): coordinator and worker processes
 
-This document explains how `-j N` computes several flight levels at once: how the levels are split, how
-the process the user starts (the **coordinator**) talks to the processes it launches (the **workers**),
+This document explains how `-j N` computes several flight levels at once: how the levels are handed out, how
+the process the user starts (the **coordinator**) hands out the levels and talks to the processes it launches (the **workers**),
 how the results are written, and what happens when something fails.
 
 Reference implementation: `ejecutarEnParalelo()`, `argumentosTrabajador()`, `ProgresoNiveles` and
@@ -14,11 +14,11 @@ Checker item S4 runs it.
                  php main.php -r "..." -s 10,400,10 -j 4
                                    │
                           coordinator (main.php)
-          checks options, creates shared folders, splits the levels
+          checks options, creates shared folders, queues the levels
                                    │ proc_open × 4
         ┌──────────────┬───────────┴──┬──────────────┐
      worker 1/4     worker 2/4     worker 3/4     worker 4/4      php main.php ... --trabajador=k/4
-        │ stdout: markers           │ stderr: log lines
+        │ stdin: next level    │ stdout: markers    │ stderr: log lines
         └──────────────┴───── pipes ┴──────────────┘
                                    │
                 coordinator: progress, relayed log, waits
@@ -31,27 +31,30 @@ Checker item S4 runs it.
 - Each flight level can be computed without the others, so levels are shared between N separate PHP
   processes. These are processes, not threads: this PHP is NTS and has no threads, and a process that
   crashes cannot corrupt the others.
-- Every worker runs **the same `main.php`** with the user's options, plus the internal option
-  `--trabajador=k/N` and its own `-s`. Apart from the markers below, a worker behaves like a normal
-  single-process run over its own levels.
+- Every worker runs **the same `main.php`** with the user's options and the internal option
+  `--trabajador=k/N`. It computes the levels the coordinator writes to its stdin, one at a time. Apart from
+  that and the markers below, a worker behaves like a normal single-process run.
 - The coordinator does not compute any level itself.
-- There is no shared memory and no messages from the coordinator to the workers. The workers inherit the
-  working directory, read the same radar data and write their results straight to disk. The coordinator
-  only reads the workers' stdout and stderr.
+- There is no shared memory. The only message from the coordinator to a worker is the number of its next
+  level, on the worker's stdin. The workers inherit the working directory, read the same radar data and
+  write their results straight to disk.
 
-## 2. How the levels are split
+## 2. How the levels are handed out
 
-Worker k of N (k = 1..N) gets `-s min+(k−1)·step, max, N·step`, so the levels are **interleaved**:
+The coordinator keeps the levels of `-s` in a queue, in order. It writes one level to each worker's stdin
+when it starts, and the next one each time that worker reports `BERTA-NIVEL-TERMINADO`. When the queue is
+empty it closes the worker's stdin, and the worker ends (`nivelesAProcesar()` reads `false`).
 
-| `-s 10,400,10 -j 4` | Levels |
-|---|---|
-| worker 1 | FL010, FL050, FL090, … |
-| worker 2 | FL020, FL060, FL100, … |
-| worker 3 | FL030, FL070, FL110, … |
-| worker 4 | FL040, FL080, FL120, … |
+Levels cost very different amounts: FL000 over the sea used to take minutes while the others took
+seconds. Until 2026-12, each worker got a fixed interleaved share (`-s min+(k−1)·step,max,N·step`), so a
+slow level held back the 5–10 cheap levels behind it while the other workers sat idle. With the queue, a
+slow level holds back only itself.
 
-A level costs about the same as the next one, so interleaving keeps the workers balanced without a work
-queue. Each worker therefore needs no coordination to know what to do.
+A worker marks a level finished when it asks for the next one, not when the next one starts. Otherwise the
+coordinator would wait for the marker while the worker waited for its next level.
+
+`BERTA_RETRASO_NIVEL=fl:seconds` in the environment makes one level slow on purpose. Checker item W12 uses
+it to check the hand-out.
 
 `-j N` never starts more processes than there are levels. `-j auto` (`trabajadoresAuto()`) uses one
 process per core (`nproc`), but no more than the number of levels and no more than fits in 80 % of the
@@ -68,7 +71,7 @@ passed on:
 | Option | Passed as |
 |---|---|
 | radars, radar data | `-r "…"`, `-d DIR` |
-| levels | `-s min+(k−1)·step,max,N·step` |
+| levels | `-s min,max,step` (the whole sweep; the levels to compute come on stdin) |
 | mode | `-1`, `-2`, `-u` |
 | maths | `-m NM`, `-c`, `--geopotential`, `--agl --dted DIR` |
 | output | `-z`, `-O DIR` (always, so every worker writes to the same folder), `-f` |
@@ -80,8 +83,8 @@ The command is `PHP_BINARY [JIT options] main.php …`. If the coordinator runs 
 (see "Performance" in the README), the workers get the same `-d opcache.*` options
 (`BERTA_OPCIONES_JIT`) and do not need to restart themselves.
 
-Each worker is started with `proc_open()` with two pipes: its stdout (descriptor 1) and its stderr
-(descriptor 2). Its stdin is inherited and not used. Both pipes are set to non-blocking.
+Each worker is started with `proc_open()` with three pipes: its stdin (descriptor 0), where the
+coordinator writes its levels, and its stdout (1) and stderr (2), which are set to non-blocking.
 
 Before launching, the coordinator does the setup that must happen once:
 
@@ -100,14 +103,22 @@ A worker writes one line per event, always, whatever the log level:
 |---|---|---|
 | `BERTA-TRABAJANDO <fl>` | a level starts | the wait notice (level being computed) |
 | `BERTA-TRABAJANDO <fl> <sensor>` | a radar of that level starts | the wait notice (radar being computed) |
-| `BERTA-NIVEL-TERMINADO <fl>` | a level is finished | progress, the list of finished levels |
+| `BERTA-NIVEL-TERMINADO <fl>` | a level is finished | progress, the list of finished levels, and to give the worker its next level |
+| `BERTA-MULTI <fl> <step> <steps>` | the multi-radar part of a level advances | relayed only with `--progress` |
 
 Any other stdout line is copied to the coordinator's stdout as it is.
 
 With `--progress`, the process the user started (with or without `-j`) also writes these markers to its own
 stdout, for other programs such as berta-web. It starts with `BERTA-NIVELES <levels> <processes>`, then
-relays every `BERTA-TRABAJANDO` and `BERTA-NIVEL-TERMINADO` line. With `-j`, the starts of several levels are
-interleaved. The workers themselves are not given `--progress`: they always write the markers.
+relays every `BERTA-TRABAJANDO`, `BERTA-MULTI` and `BERTA-NIVEL-TERMINADO` line. With `-j`, the lines of
+several levels are interleaved. The workers themselves are not given `--progress`: they always write the
+markers.
+
+`BERTA-MULTI` covers the multi-radar part of a level, which comes after its last sensor and is the longest
+part. `steps` is twice the number of radars with coverage at that level. Step 0 is written at the start,
+one step per radar added in the refinement (`multi_refinar()`), and the rest spread over the coverage
+degrees (the `unionMany()` of each layer). The last step equals `steps`. Steps never go back or repeat;
+when the refinement comes from the cache it jumps straight to the number of radars.
 
 The markers are the only interface between the processes. The coordinator does not depend on log text,
 which changes with `-q`/`-v` and with wording. Until commit b353dc4 (log levels), the wait notice parsed `V>` log lines
@@ -176,11 +187,11 @@ the final `Resultados: …` line (`V>`, only with `-v`).
 
 | Event | What happens |
 |---|---|
-| A worker exits with a code other than 0 | The coordinator logs `E> El proceso k/N ha terminado con error (código c), se paran los demás`, stops the others (`proc_terminate()`), lists `E> Niveles sin terminar (n): …` (levels without a `BERTA-NIVEL-TERMINADO` marker) and exits with −1. No minimum-altitude map is built. |
+| A worker exits with a code other than 0 | The coordinator logs `E> El proceso k/N ha terminado con error (código c), se paran los demás`, stops the others (`proc_terminate()`), lists `E> Niveles sin terminar (n): …` (every level of the sweep without a `BERTA-NIVEL-TERMINADO` marker, handed out or still in the queue) and exits with −1. No minimum-altitude map is built. |
 | A worker hits PHP's `memory_limit` (or malloc fails) | Its shutdown function (`vigilarMemoria()`) recognises the fatal error and logs `E> Sin memoria calculando FLnnn, sensor s: …` with PHP's reserved and peak memory, the limit, and the system's memory at start and now. The worker exits with 255 and the row above applies. |
 | A worker is killed by a signal it was not sent by the coordinator (SIGKILL: usually the OOM killer) | The coordinator reads the signal with `proc_get_status()` before `proc_close()` (which would return the signal number as if it were an exit code) and logs `E> El proceso k/N ha muerto por la señal 9 (SIGKILL), probablemente … (OOM killer), calculando …; tamaño del proceso: último …, máximo …; sistema: …`. The size is the worker's `VmRSS`, read from `/proc` every 0.5 s. Then the others are stopped as above. |
 | The coordinator gets SIGTERM, SIGINT or SIGHUP | With `pcntl`, a handler stops all running workers, logs `E> Interrumpido (señal s), procesos parados` and exits with −1. Ctrl-C also reaches the workers directly, because they are in the same process group. |
-| The coordinator dies without the handler (`kill -9`) | A worker notices when it writes its next `BERTA-NIVEL-TERMINADO` marker and the write or `fflush()` fails because the pipe is closed. It then exits with −1 instead of computing the rest of its levels. |
+| The coordinator dies without the handler (`kill -9`) | A worker notices when it writes its next `BERTA-NIVEL-TERMINADO` marker and the write or `fflush()` fails because the pipe is closed, or when its stdin reaches end of file. It then exits instead of computing more levels. |
 | `proc_open()` fails | The coordinator logs `E> No se pudo lanzar el proceso k/N`, stops the workers already started and exits with −1. |
 
 The coordinator's exit code is 0 only when every worker exited with 0.
@@ -196,3 +207,5 @@ The coordinator's exit code is 0 only when every worker exited with 0.
 - [ ] Work that must happen once (cleaning old files, the minimum-altitude map, the final summary) runs
       only in the coordinator (`null === $config['trabajador']`).
 - [ ] `-j 1` and `-j N` must produce identical files. Checker item S4 compares them.
+- [ ] A worker must write `BERTA-NIVEL-TERMINADO` before it reads its next level from stdin, or the run
+      deadlocks.

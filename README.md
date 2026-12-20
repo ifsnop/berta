@@ -88,7 +88,7 @@ php main.php -r aspontes -s 100,400,10 --geopotential -O RESULTADOS-geo
   altitudes and labels use the same height, and the document name says `geopotencial`.
 * The difference is centimetres below FL050 and grows to 23 m at FL400. It only moves edges set by the radio
   horizon or by terrain shadows (about +55 m at FL100 for aspontes).
-* It has its own cache (`<radar>-FL<nnn>-geo.json`) and also works with `-j`. Results go to the usual
+* It has its own cache (`<radar>-FL<nnn>-geo-<firma8>.json.gz`) and also works with `-j`. Results go to the usual
   directories, so use `-O` to keep them apart from a default run.
 * Details: [docs/flight-levels-geopotential-height.md](docs/flight-levels-geopotential-height.md).
 
@@ -137,7 +137,7 @@ the container limit, if any), and the level and radar it was computing. When the
 process with SIGKILL, the coordinator writes that line for it, with the process's last measured size. Without
 `-j` a process killed that way cannot write anything. PHP's own error messages go to stderr, never to stdout.
 
-How `-j` splits the levels and how the processes communicate: [docs/parallel-jobs.md](docs/parallel-jobs.md).
+How `-j` hands out the levels and how the processes communicate: [docs/parallel-jobs.md](docs/parallel-jobs.md).
 
 ## Use From Other Programs
 
@@ -145,7 +145,7 @@ These options let another program (for example a web interface) drive BERTA with
 
 | Option | Does |
 |---|---|
-| `--progress` | Writes progress markers on stdout, with or without `-j`: first `BERTA-NIVELES <levels> <processes>`, then `BERTA-TRABAJANDO <fl> [<sensor>]` when a level or a radar starts and `BERTA-NIVEL-TERMINADO <fl>` when a level is finished. Nothing else is written on stdout. |
+| `--progress` | Writes progress markers on stdout, with or without `-j`: first `BERTA-NIVELES <levels> <processes>`, then `BERTA-TRABAJANDO <fl> [<sensor>]` when a level or a radar starts, `BERTA-MULTI <fl> <step> <steps>` as the multi-radar part of a level advances (from 0 to `steps`, never going back), and `BERTA-NIVEL-TERMINADO <fl>` when a level is finished. Nothing else is written on stdout. |
 | `-l --json` | Lists the sensors as JSON, sorted by name: name, type, position, range in NM and cone that the calculation will use (the primary ones for `-psr`), and the paths of the `.rdb` and the screening, whether it exists and its version. A directory with no `.rdb` gives `[]` (without `--json`, a line saying there are no radars), with exit code 0; a directory that does not exist is an error. |
 | `--cache-dir DIR` | Keeps the single-radar and multi-radar caches in `DIR` instead of `./cache` (also passed to the `-j` processes). |
 | `--mono-layout level\|sensor\|both` | Writes the single-radar files only by level, only by radar, or both (default). See above. |
@@ -175,6 +175,10 @@ php main.php -2 -r "barajas paracuellos1" -s 0,400,10 -j auto -d /data/project -
 * **PHP JIT.** When OPcache is available but its JIT is off (the usual CLI setup), `main.php` restarts itself
   with `opcache.enable_cli=1 opcache.jit=tracing` and passes the same options to the `-j` processes. This needs
   the `pcntl` extension (not available on Windows). Set `BERTA_JIT=0` to run without it.
+* **FL000 over the sea.** The screening's sea nodes sit exactly at the level, and rounding (±1 ulp) left
+  a gap of millimetres at many of them. Each gap became a ring about 1 mm wide: sierraespuna had 266,649 rings
+  at FL000 and ran out of memory. Gaps shorter than 1 m (`BERTA_HUECO_MINIMO_M`) between two covered stretches
+  of an azimuth are now closed: 134 rings, area +0.0035 %, and FL000 with 11 radars takes seconds.
 * **Multi-radar.** The overlap zones are computed by incremental refinement. Each zone is only compared with radars
   whose bounding box touches it, one sweep gives both P∩S and P−S, and the radar is clipped to the zone's box first.
   30 peninsular radars at FL200, first run on a 4-core Xeon E-2224: 256 s before, 20 s now (refinement 239 s → 7 s).
