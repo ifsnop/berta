@@ -9,7 +9,8 @@ classes and files below are those of that commit.
 
 **Owner's decisions.** Adding, changing or deleting a filter of a SASSC sensor copies the sensor into the project, like
 changing its range. Filters travel with the sensor: a modified sensor also offers the filters it had. The secondary and
-the primary of one radar have separate filters.
+the primary of one radar have separate filters. A saved selection keeps the filter chosen for each of its sensors: a
+sensor and its filter go together (2026-12-20).
 
 ## 1. Update BERTA and the contract
 
@@ -74,7 +75,28 @@ deleting `x` must not touch those filters. Go by the `base` of each listed senso
   it is only approximate there.
 - `public/manual.html`: what filters are and how to use them.
 
-## 6. Acceptance criteria
+## 6. Saved selections (`lib/Selections.php`, `api/selections.php`)
+
+A selection stores its sensors **and the filter chosen for each one**. A sensor and its filter are one choice.
+
+1. File: a new optional key `filters`, a map from sensor to filter file name, only for sensors of `sensors` that have
+   one. Files without it, written by earlier versions, are selections without filters and stay valid. Write `{}` as an
+   object, not as `[]`.
+2. `create()` and `update()`: accept `filters`. Each value must be a valid filter name of its sensor
+   (`<sensor>.filter` or `<sensor>.filter-<name>`, filters.md §1). Do not check that the file exists: selections are
+   global, and the filter belongs to a project.
+3. Applying a selection in a project ticks each sensor **with its filter**. A sensor whose filter the project does not
+   have, or has malformed, counts as a sensor the project lacks: it is not ticked, and the panel says so ("falta el
+   filtro paracuellos1.filter-sur"). It is never calculated with no filter or with another one.
+4. Changing a ticked sensor's filter is an unsaved change of the selection, like ticking a sensor: **Guardar cambios**
+   writes it and **Cancelar** goes back to the saved filter.
+5. `forSensors()`, which names the job's ZIP: a selection matches a job only if each sensor also has the same filter
+   (or none in both). A selection whose sensors the project lacks keeps matching as now; a sensor lacking its filter
+   counts as lacking.
+6. Renaming or deleting a filter does not change the selections that name it. They then lack it, by rule 3. Copying
+   a SASSC sensor into a project keeps the names of its filters, so selections keep working.
+
+## 7. Acceptance criteria
 
 - Adding a filter to a SASSC sensor in a project creates the project's copy with the SASSC filters and the new one.
   The SASSC directory does not change.
@@ -86,9 +108,8 @@ deleting `x` must not touch those filters. Go by the `base` of each listed senso
 - Filters for `x` and `x-psr` can be used in the same job.
 - A job without filters runs without `-F`, and its KMZ files are the same as before.
 - Renaming or deleting a project sensor leaves no filters behind.
-
-## For the owner to decide
-
-- Whether a saved selection (`data/selections/`) also remembers the filter of each sensor. Selections are global and
-  filters belong to a project, so a selection could name a filter that another project does not have. Suggested: not
-  at first.
+- Saving a selection keeps the filter of each sensor, and choosing it again restores them. A selection saved before
+  this change opens with no filters.
+- In a project without one of the selection's filters, that sensor is not ticked and the panel names the missing
+  filter.
+- The ZIP of a job takes the name of a selection only if the filters match too.
