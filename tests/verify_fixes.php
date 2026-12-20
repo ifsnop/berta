@@ -96,6 +96,8 @@ $ITEMS = [
     ['W12', 'Web support', '-j hands out levels as processes become free: a slow level holds back only itself', 'ejecutarEnParalelo(), nivelesAProcesar()', 'check_W12', false],
     ['W13', 'Web support', 'FL000 over a sea exactly at the level: millimetre gaps (rounding) closed, so no flood of tiny rings', 'BERTA_HUECO_MINIMO_M', 'check_W13', false],
     ['W14', 'Web support', '--no-legend: KMZ without the legend image and its ScreenOverlay (multi-radar and minimum altitude map), the rest identical, also with -j', 'KML_leyenda_overlay()', 'check_W14', false],
+    ['W15', 'Web support', 'Filters listed per sensor in -l --json (a malformed one with its error); -F rejects unknown, repeated, foreign or malformed filters before writing anything', 'inc.filtros.php', 'check_W15', false],
+    ['W16', 'Web support', '-F removes the sectors (slant range, azimuth, flight levels) of each radar filter from single-radar, multi-radar and minimum altitude output, same with -j, cache unfiltered', 'recortarConFiltro()', 'check_W16', false],
     ['W10', 'Web support', 'x.rdb (with a primary) and x-psr.rdb: x-psr always comes from x-psr.rdb, with an N> warning naming both, in -l and the calculation', 'fusionarSensores()', 'check_W10', false],
     ['R1', 'Regression', 'Coverage matches the PREDICT reference GeoTIFFs (tests/predict/cases.json)', 'tests/predict_geotiff_compare.php', 'check_R1', false],
     ['Q1', 'Open question', 'What are the PREDICT screening points? (decides E4) — answered', 'manual', 'check_Q', false],
@@ -1683,6 +1685,171 @@ function check_W14(): array {
     rmtree("$ws/RESULTADOS");
     return $bad ? res('OPEN', implode('; ', $bad))
         : res('FIXED', 'multi-radar and minimum altitude KMZ: legend by default; with --no-legend no image nor ScreenOverlay and the rest identical (-j 1 and -j 2), same cache files; accepted with -1, -u and -2 -z');
+}
+
+function check_W15(): array {
+    $ws = workspace('W15', true);
+    $d = "$ws/spain.tsk/radar_data.rbk";
+    $bad = [];
+    $buenos = [
+        'paracuellos1.filter' => "0,10.5,0,360,0,400\n",
+        'paracuellos1.filter-sur' => "\xEF\xBB\xBF# comentario\r\n\r\n 20, 60 ,350,30, 0,100 # norte\r\n0,300,100.25,140,50,50",
+        'paracuellos1-psr.filter-a_1' => "1,2,360,90,0,1\n",
+    ];
+    $malos = [ // contenido => línea del error (null: del fichero entero)
+        'barajas.filter-campos' => ["# c\n1,2,3,4,5\n", 2], 'barajas.filter-texto' => ["1,2,3,\xFF\xFE,5,6\n", 1],
+        'barajas.filter-decimal' => ["1,5,2,3,4,5,6\n", 1], 'barajas.filter-signo' => ["-1,2,3,4,5,6\n", 1],
+        'barajas.filter-rho' => ["1,2,0,90,0,400\n60,20,0,90,0,400\n", 2], 'barajas.filter-theta' => ["1,2,0,361,0,400\n", 1],
+        'barajas.filter-igual' => ["1,2,90,90,0,400\n", 1], 'barajas.filter-norte' => ["1,2,360,0,0,400\n", 1],
+        'barajas.filter-fl' => ["1,2,0,90,200,100\n", 1], 'barajas.filter-fldec' => ["1,2,0,90,0,100.5\n", 1],
+        'barajas.filter-vacio' => ["# nada\n\n", null],
+    ];
+    foreach ($buenos as $n => $txt) file_put_contents("$d/$n", $txt);
+    foreach ($malos as $n => [$txt]) file_put_contents("$d/$n", $txt);
+    foreach (['barajas.filter-con espacio', 'barajas.filter.bak', 'barajas.filter-', 'barajas.filtro'] as $n) file_put_contents("$d/$n", "0,1,0,90,0,400\n"); // no son filtros
+    $r = berta($ws, ['-l', '--json']);
+    $lista = array_column(json_decode($r[1], true) ?? [], null, 'nombre');
+    if (crashed($r) || !$lista) return res('OPEN', "-l --json failed (code {$r[0]})");
+    $s = fn($a, $b, $c, $e, $f, $g) => ['rho_ini_nm' => $a, 'rho_fin_nm' => $b, 'theta_ini' => $c, 'theta_fin' => $e, 'fl_ini' => $f, 'fl_fin' => $g];
+    $esperado = ['paracuellos1' => [
+        ['nombre' => 'paracuellos1.filter', 'error' => null, 'sectores' => [$s(0, 10.5, 0, 360, 0, 400)]],
+        ['nombre' => 'paracuellos1.filter-sur', 'error' => null, 'sectores' => [$s(20, 60, 350, 30, 0, 100), $s(0, 300, 100.25, 140, 50, 50)]],
+    ], 'paracuellos1-psr' => [['nombre' => 'paracuellos1-psr.filter-a_1', 'error' => null, 'sectores' => [$s(1, 2, 360, 90, 0, 1)]]], 'valladolid' => []];
+    foreach ($esperado as $sensor => $e) if (($lista[$sensor]['filtros'] ?? null) != $e) $bad[] = "$sensor: " . json_encode($lista[$sensor]['filtros'] ?? null);
+    $errores = array_column($lista['barajas']['filtros'] ?? [], null, 'nombre');
+    if (array_diff_key($errores, $malos) || array_diff_key($malos, $errores)) $bad[] = 'barajas: listed ' . implode(' ', array_keys($errores));
+    foreach ($errores as $n => $e) {
+        $linea = $malos[$n][1] ?? null;
+        if (!is_string($e['error']) || [] !== $e['sectores'] || (null !== $linea && !str_starts_with($e['error'], "línea $linea: "))) $bad[] = "$n: " . json_encode($e);
+    }
+    // -F: todos estos fallan antes de escribir nada
+    $casos = [
+        'unknown filter' => ['barajas paracuellos1', 'paracuellos1.filter-nada'], 'two of the same radar' => ['barajas paracuellos1', 'paracuellos1.filter paracuellos1.filter-sur'],
+        'radar not in -r' => ['barajas', 'paracuellos1.filter'], 'PSR filter with only the SSR' => ['paracuellos1', 'paracuellos1-psr.filter-a_1'],
+        'with a path' => ['paracuellos1', "$d/paracuellos1.filter"], 'not a filter name' => ['paracuellos1', 'paracuellos1.rdb'], 'empty' => ['paracuellos1', ' '],
+    ];
+    foreach (array_keys($malos) as $n) $casos[$n] = ['barajas', $n];
+    foreach ($casos as $texto => [$radares, $f]) {
+        $r = berta($ws, ['-r', $radares, '-s', '100', '-z', '-F', $f, '--progress']);
+        if ($r[0] === 0 || '' !== trim($r[1]) || !preg_match('/ E> /', $r[2]) || is_dir("$ws/RESULTADOS")) $bad[] = "-F $texto: exit {$r[0]}";
+    }
+    $r = berta($ws, ['-r', 'paracuellos1', '-s', '500', '-z', '--agl', '--dted', $d, '-F', 'paracuellos1.filter']);
+    if ($r[0] === 0 || !str_contains($r[2], '(-F)')) $bad[] = '-F with --agl accepted';
+    return $bad ? res('OPEN', implode('; ', array_slice($bad, 0, 5)))
+        : res('FIXED', count($buenos) . ' filters listed with their sectors, ' . count($malos) . ' malformed ones with their error and line, and ' . count($casos) . ' wrong -F rejected (E>, exit != 0, nothing written); rejected with --agl');
+}
+
+function check_W16(): array {
+    // La cobertura con filtro se compara punto a punto con la misma sin filtro: un punto sigue cubierto si lo estaba
+    // y no cae en ningún sector del nivel. Los puntos se sitúan por su rho oblicua con la geometría de ref_radar().
+    $ws = workspace('W16', true);
+    $d = "$ws/spain.tsk/radar_data.rbk";
+    $bad = [];
+    $sectores = [ // niveles calculados: FL050, FL200 y FL350
+        'paracuellos1' => [[20, 60, 350, 30, 0, 100], [60, 90, 350, 10.1, 0, 200], [60, 90, 10.1, 30, 50, 50], [6, 12, 0, 360, 200, 400],
+            [0, 9999, 100, 140.3, 200, 350], [0, 40, 200, 250, 350, 400], [30, 80, 240, 280, 51, 350]],
+        'barajas' => [[0, 50, 180, 270, 0, 400], [100, 'alcance', 0.1, 90.3, 0, 400],
+            [20, 60, 10.1, 90.3, 0, 400], [60, 90, 10.1, 40.37, 0, 400], [60, 90, 40.37, 120.2, 0, 400], [25.5, 71.3, 90.3, 130, 0, 400]], // contiguos, con bordes a medio arco
+    ];
+    $sectores['barajas'][1][1] = ref_radar($ws, 'barajas')['range']; // el borde del sector, justo sobre el de la cobertura
+    foreach ($sectores as $s => $l) file_put_contents("$d/$s.filter-w16", implode("\n", array_map(fn($x) => implode(', ', $x), $l)) . "\n");
+    $lee = function (string $dir) use (&$bad): array {
+        $res = [];
+        foreach (files_under($dir, '/\.kml$/') as $f) $res[substr($f, strlen($dir) + 1)] = (string) file_get_contents($f);
+        return $res;
+    };
+    $args = ['-1', '-2', '-r', 'barajas paracuellos1', '-s', '50,350,150', '-z', '--mono-layout', 'level', '--min-altitude'];
+    $cache = fn(): array => array_map('sha1_file', array_combine($l = files_under("$ws/cache", '/FL\d+.*\.json\.gz$/'), $l));
+    $r0 = berta($ws, array_merge($args, ['-O', "$ws/sin"]));
+    $antes = $cache();
+    $r1 = berta($ws, array_merge($args, ['-O', "$ws/con", '-F', 'paracuellos1.filter-w16 barajas.filter-w16']));
+    $despues = $cache();
+    $r2 = berta($ws, array_merge($args, ['-O', "$ws/con2", '-f', '-j', '2', '--filter', 'barajas.filter-w16 paracuellos1.filter-w16']));
+    if (crashed($r0) || crashed($r1) || crashed($r2)) return res('OPEN', "run failed (codes {$r0[0]}, {$r1[0]}, {$r2[0]})");
+    if (!$antes || $antes !== $despues) $bad[] = 'the single-radar cache changed with -F';
+    $sin = $lee("$ws/sin"); $con = $lee("$ws/con");
+    if ($con !== $lee("$ws/con2")) $bad[] = '-f -j 2 (computed) differs from -j 1 (cached)';
+    if (array_keys($con) !== array_keys($sin)) $bad[] = 'different file names';
+    $multi = fn(array $k, int $fl): string => (string) (array_values(array_filter($k, fn($f) => str_starts_with($f, 'MULTI/') && str_ends_with($f, sprintf('/%03d.kml', $fl)), ARRAY_FILTER_USE_KEY))[0] ?? '');
+    $n = 0; $quitados = 0; $mal = []; $malMulti = 0; $malMin = 0;
+    $minimo = []; // altitud mínima de paracuellos1: banda que contiene el punto
+    preg_match_all('#<Placemark>\s*<name>FL(\d+)</name>.*?</Placemark>#s', $con['MONO/paracuellos1-altitud-minima-FL050-350.kml'] ?? '', $pm, PREG_SET_ORDER);
+    foreach ($pm as $m) $minimo[(int) $m[1]] = kml_polygons($m[0]);
+    if (!$minimo) $bad[] = 'no minimum altitude map';
+    mt_srand(16); $az01 = fn(): float => mt_rand() / mt_getrandmax();
+    $polys = [];
+    foreach ([50, 200, 350] as $fl) foreach (array_keys($sectores) as $s) foreach (['sin' => $sin, 'con' => $con] as $q => $k)
+        $polys[$q][$s][$fl] = kml_polygons($k[sprintf('MONO/%03d/%s-FL%03d.kml', $fl, $s, $fl)] ?? '');
+    foreach ($sectores as $s => $lista) {
+        $ref = ref_radar($ws, $s); $otro = 'barajas' === $s ? 'paracuellos1' : 'barajas';
+        foreach ([50, 200, 350] as $fl) {
+            $h = $fl * 100 * PIE; $union = [];
+            preg_match_all('#<Placemark>.*?<name>(\d+)-\d+</name>(.*?)</Placemark>#s', (string) union_folder($multi($con, $fl)), $pm, PREG_SET_ORDER);
+            foreach ($pm as $m) $union[(int) $m[1]] = kml_polygons($m[2]);
+            for ($i = 0; $i < 4000; $i++) {
+                // un tercio por todo el alcance, otro cerca del radar (rho oblicua) y otro junto a los lados de un sector
+                $rho = $i % 3 ? 15 * $az01() : 250 * $az01(); $az = 360 * $az01();
+                if (2 === $i % 3) {
+                    [$r0_, $r1_, $t0, $t1] = $lista[mt_rand(0, count($lista) - 1)];
+                    $rho = $r0_ + (min(210, $r1_) - $r0_) * $az01(); $az = fmod(($i % 2 ? $t0 : $t1) + 358.5 + 3 * $az01(), 360);
+                }
+                $Rk = $ref['k'] * ref_radio_dir($ref['lat'], deg2rad($az)); $a = $Rk + $ref['hA']; $b = $Rk + $h;
+                $c = ($a * $a + $b * $b - ($rho * NM) ** 2) / (2 * $a * $b);
+                if ($c >= 1) continue; // esa rho no llega al nivel
+                $borde = false; $dentro = false;
+                foreach ($lista as [$r0_, $r1_, $t0, $t1, $f0, $f1]) {
+                    if ($fl < $f0 || $fl > $f1) continue;
+                    $vuelta = 0 === $t0 && 360 === $t1;
+                    foreach ([$r0_, $r1_] as $x) if (abs($rho - $x) < 0.01) $borde = true;
+                    if (!$vuelta) foreach ([$t0, $t1] as $x) if (abs(fmod($az - $x + 540, 360) - 180) * max($rho, 0.5) < 0.6) $borde = true;
+                    $enTheta = $vuelta || ($t0 < $t1 ? $az > $t0 && $az < $t1 : $az > $t0 || $az < $t1);
+                    if ($enTheta && $rho > $r0_ && $rho < $r1_) $dentro = true;
+                }
+                if ($borde) continue;
+                [$la, $lo] = ref_destino($ref['lat'], $ref['lon'], acos($c) * $Rk, deg2rad($az));
+                $antesCubre = inside_polys($polys['sin'][$s][$fl], $la, $lo); $cubre = inside_polys($polys['con'][$s][$fl], $la, $lo);
+                $n++; if ($antesCubre && $dentro) $quitados++;
+                if ($cubre !== ($antesCubre && !$dentro)) $mal[] = sprintf('%s FL%03d rho %.2f az %.2f: %s', $s, $fl, $rho, $az, $cubre ? 'covered' : 'not covered');
+                $cuantos = ($cubre ? 1 : 0) + (inside_polys($polys['con'][$otro][$fl], $la, $lo) ? 1 : 0);
+                $enUnion = array_keys(array_filter($union, fn($p) => inside_polys($p, $la, $lo)));
+                if (($enUnion[0] ?? 0) !== $cuantos || count($enUnion) > 1) $malMulti++;
+                if ('paracuellos1' === $s) {
+                    $primero = null; foreach ([50, 200, 350] as $f) if (inside_polys($polys['con'][$s][$f], $la, $lo)) { $primero = $f; break; }
+                    $banda = array_keys(array_filter($minimo, fn($p) => inside_polys($p, $la, $lo)));
+                    if (($banda[0] ?? null) !== $primero) $malMin++;
+                }
+            }
+            // ningún anillo largo y fino entre sectores contiguos ni en el borde del alcance: anchura = 2 · área / perímetro
+            $finos = function (array $ps): int {
+                $c = 0;
+                foreach ($ps as $p) {
+                    $k = cos(deg2rad($p[0][0][0])); $area = 0.0; $perimetro = 0.0;
+                    foreach ($p[0] as $u => $q) {
+                        $v = $p[0][($u + 1) % count($p[0])];
+                        $area += (($q[1] - $p[0][0][1]) * ($v[0] - $p[0][0][0]) - ($v[1] - $p[0][0][1]) * ($q[0] - $p[0][0][0])) * $k / 2;
+                        $perimetro += hypot(($v[1] - $q[1]) * $k, $v[0] - $q[0]);
+                    }
+                    if ($perimetro > 0 && 2 * abs($area) / $perimetro * 111000 < 20) $c++;
+                }
+                return $c;
+            };
+            $astillas = $finos($polys['con'][$s][$fl]) - $finos($polys['sin'][$s][$fl]);
+            if ($astillas > 0) $bad[] = "$s FL$fl: $astillas new slivers (rings under 20 m wide)";
+        }
+    }
+    if ($mal) $bad[] = count($mal) . " of $n points wrong, e.g. " . implode(', ', array_slice($mal, 0, 3));
+    if ($malMulti) $bad[] = "$malMulti of $n points on the wrong multi-radar level";
+    if ($malMin) $bad[] = "$malMin points in the wrong minimum altitude band";
+    if ($quitados < 500) $bad[] = "only $quitados covered points fell in a sector: the check proves little";
+    $mono = $con['MONO/200/paracuellos1-FL200.kml'] ?? '';
+    if (!str_contains($mono, 'filtro paracuellos1.filter-w16') || str_contains($mono, 'barajas.filter') || !str_contains($multi($con, 200), 'barajas.filter-w16 y paracuellos1.filter-w16')) $bad[] = 'the filter is not named in the KML';
+    // un sector que se lleva toda la cobertura: no hay fichero, como en un nivel sin cobertura
+    file_put_contents("$d/barajas.filter-todo", "0, 999, 0, 360, 0, 400\n");
+    $r = berta($ws, ['-r', 'barajas', '-s', '100', '-z', '-O', "$ws/todo", '-F', 'barajas.filter-todo']);
+    if (crashed($r) || files_under("$ws/todo", '/\.kml$/')) $bad[] = 'a filter that removes everything: failed or wrote a KML';
+    foreach (['sin', 'con', 'con2', 'todo'] as $x) rmtree("$ws/$x");
+    return $bad ? res('OPEN', implode('; ', $bad))
+        : res('FIXED', "$n points of barajas and paracuellos1 at FL050/200/350: 0 wrong ($quitados removed by a sector); multi-radar and minimum altitude agree; -j 2 identical; cache unfiltered");
 }
 
 function check_R1(): array {

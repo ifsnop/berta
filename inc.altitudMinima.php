@@ -266,7 +266,7 @@ function altitudMinimaMapa(array $config, array $mapa): void
             "altmin-FL{$pad($f)}", true, "FL{$pad($f)}");
     }
 
-    $opciones = etiquetasOpciones($config, false);
+    $opciones = etiquetasOpciones($config, false, $mapa['lista']);
     $nombre = implode(" · ", array_merge(array(
         $mapa['radares'],
         "altitud mínima" . ((null !== $mapa['k']) ? " ≥{$mapa['k']}" : ""),

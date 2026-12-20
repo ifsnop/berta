@@ -216,13 +216,14 @@ function versionScreening(string $fichero): ?int
 /**
  * Datos de los sensores de getRadars() para -l --json, ordenados por nombre. Un radar con primario da dos
  * sensores (<nombre> y <nombre>-psr), como en el cálculo. El alcance es el que usará el cálculo sin -m: el
- * primario para los -psr y el secundario para el resto, en NM.
+ * primario para los -psr y el secundario para el resto, en NM. 'filtros' son los que admite -F para el sensor.
  *
  * @return list<array<string, mixed>>
  */
 function listaSensoresJson(array $radares): array
 {
 	ksort($radares);
+	$filtros = filtrosDisponibles($radares);
 	$lista = array();
 	foreach ($radares as $nombre => $r) {
 		$psr = str_ends_with((string) $nombre, "-psr");
@@ -241,6 +242,7 @@ function listaSensoresJson(array $radares): array
 			'screening' => $screening,
 			'screening_existe' => "" !== $screening && is_file($screening),
 			'screening_version' => ("" !== $screening) ? versionScreening($screening) : null,
+			'filtros' => listaFiltrosJson($filtros[$nombre]),
 		);
 	}
 	return $lista;
