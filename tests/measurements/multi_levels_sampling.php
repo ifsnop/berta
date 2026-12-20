@@ -25,13 +25,13 @@ function placemarks(string $body): array { preg_match_all('#<Placemark>.*?<name>
 function inside(array $polys, float $la, float $lo): bool { foreach ($polys as $poly) { $in=false; foreach ($poly as $ring) if (pointInPolygon($la,$lo,$ring,count($ring))) $in=!$in; if ($in) return true; } return false; }
 $level=[]; foreach (placemarks(folderBody($txt,'multiradar-union')) as [$n,$pl]) $level[(int)explode('-',$n)[0]]=$pl;
 $unica = strpos($txt,"<name>unica</name>")!==false ? placemarks(folderBody($txt,"unica"))[0][1] : array_merge(...array_values($level)); if (strpos($txt,"<name>unica</name>")===false) echo "NOTE: no unica folder in KML\n";
-// Coberturas monoradar desde la caché de BERTA: cache/<s>/<s>-FL<fl>[-cono]-<firma8>.json, con {"firma": ..., "poligonos": ...}
+// Coberturas monoradar desde la caché de BERTA: cache/<s>/<s>-FL<fl>[-cono]-<firma8>.json.gz (gzip), con {"firma": ..., "poligonos": ...}
 // (M2, M3). También acepta el formato antiguo, sólo la lista de polígonos. poligonos = false: sin cobertura a ese nivel.
 $conoSufijo = getenv('CONO') ? '-cono' : '';
 $mono = [];
 foreach ($sensors as $s) {
-  $f = (glob("cache/$s/$s-FL$fl$conoSufijo-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].json") ?: ["cache/$s/$s-FL$fl$conoSufijo.json"])[0];
-  $j = is_file($f) ? json_decode((string) file_get_contents($f), true) : null;
+  $f = (glob("cache/$s/$s-FL$fl$conoSufijo-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].json.gz") ?: ["cache/$s/$s-FL$fl$conoSufijo.json.gz"])[0];
+  $j = is_file($f) ? json_decode((string) gzdecode((string) file_get_contents($f)), true) : null;
   if (is_array($j) && array_key_exists('poligonos', $j)) $j = $j['poligonos'];
   if (!is_array($j) && false !== $j) { fwrite(STDERR, "No puedo leer la caché monoradar $f: ejecuta antes BERTA con los mismos radares, nivel y -c\n"); exit(2); }
   $mono[$s] = $j ?: [];

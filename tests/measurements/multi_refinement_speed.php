@@ -5,7 +5,7 @@
  * Sin caché de disco.
  *
  * Uso: php tests/measurements/multi_refinement_speed.php [FL] [radar1 radar2 ...] 2>/dev/null
- *   Las coberturas monoradar se leen de la caché (cache/<radar>/<radar>-FL<nnn>.json) si existe; si no, se
+ *   Las coberturas monoradar se leen de la caché (cache/<radar>/<radar>-FL<nnn>-<firma8>.json.gz) si existe; si no, se
  *   calculan con calculosFL() a partir de spain.tsk/. Con --solo-nuevo no se ejecuta el bucle anterior
  *   (se ahorra su tiempo, pero no se comparan áreas).
  *
@@ -24,9 +24,9 @@ sort($sensors);
 
 $cob = [];
 foreach ($sensors as $s) {
-    // cache/<s>/<s>-FL<nnn>-<firma8>.json (ver ficheroCacheMono()); también el nombre de antes, sin firma
-    $cache = (glob("cache/$s/$s-FL$fl-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].json") ?: ["cache/$s/$s-FL$fl.json"])[0];
-    $c = is_file($cache) ? json_decode((string) file_get_contents($cache), true) : null;
+    // cache/<s>/<s>-FL<nnn>-<firma8>.json.gz, comprimido con gzip (ver ficheroCacheMono())
+    $cache = (glob("cache/$s/$s-FL$fl-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].json.gz") ?: [""])[0];
+    $c = is_file($cache) ? json_decode((string) gzdecode((string) file_get_contents($cache)), true) : null;
     if (is_array($c) && array_key_exists('poligonos', $c)) {
         $p = $c['poligonos'];
     } else {

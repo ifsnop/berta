@@ -163,10 +163,12 @@ php main.php -2 -r "barajas paracuellos1" -s 0,400,10 -j auto -d /data/project -
 * **Repeated sensor names.** A `.rdb` with a primary radar gives two sensors, `x` and `x-psr`. If the directory
   also holds an `x-psr.rdb`, the `x-psr` sensor always comes from `x-psr.rdb`, in `-l` and in the calculation,
   and an `N>` line names both files. The secondary `x` of `x.rdb` is not affected.
-* **Cache files.** A single-radar cache file carries the first 8 characters of its fingerprint in its name
-  (`cache/<radar>/<radar>-FL100-1a2b3c4d.json`). Two definitions of a radar with the same name, such as
-  another range or screening, keep separate caches. Files named without a fingerprint (earlier versions) are
-  no longer read and can be deleted.
+* **Cache files.** Both caches are gzip-compressed (level 1): about 3 times smaller, for less than 1 % of a
+  run's time. `zcat` shows them. A single-radar cache file carries the first 8 characters of its fingerprint
+  in its name (`cache/<radar>/<radar>-FL100-1a2b3c4d.json.gz`). Two definitions of a radar with the same name,
+  such as another range or screening, keep separate caches. Multi-radar results are in
+  `cache/multi/<xx>/<sha1>.ser.gz`. A cache file that cannot be read is recomputed. Files from earlier
+  versions (`.json`, `.ser`) are no longer read and can be deleted.
 
 ## Performance
 

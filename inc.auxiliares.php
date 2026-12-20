@@ -253,7 +253,32 @@ function directorioCache(?string $nuevo = null): string
 function ficheroCacheMono(string $sensor, int $fl, bool $cono, bool $geopotencial, string $firma): string
 {
     return directorioCache() . $sensor . DIRECTORY_SEPARATOR . "{$sensor}-" . nombreNivel($fl) .
-        ($cono ? "-cono" : "") . ($geopotencial ? "-geo" : "") . "-" . substr($firma, 0, 8) . ".json";
+        ($cono ? "-cono" : "") . ($geopotencial ? "-geo" : "") . "-" . substr($firma, 0, 8) . ".json.gz";
+}
+
+/**
+ * Las dos cachés (monoradar .json.gz y multiradar .ser.gz) se guardan con gzip de nivel BERTA_CACHE_GZIP_NIVEL:
+ * ocupan unas 3 veces menos y comprimir y descomprimir cuesta menos del 1 % de una ejecución (el nivel 6 o 9 apenas
+ * ahorra más y es varias veces más lento). Se pueden ver con zcat.
+ */
+const BERTA_CACHE_GZIP_NIVEL = 1;
+
+/** Escribe un fichero de caché comprimido (de forma atómica, ver escribirAtomico()). */
+function escribirCache(string $ruta, string $datos): bool
+{
+    $comprimido = gzencode($datos, BERTA_CACHE_GZIP_NIVEL);
+    return false !== $comprimido && escribirAtomico($ruta, $comprimido);
+}
+
+/** Contenido de un fichero de caché comprimido, o null si no existe o no se puede descomprimir (se recalcula). */
+function leerCache(string $ruta): ?string
+{
+    $comprimido = @file_get_contents($ruta);
+    if (false === $comprimido) {
+        return null;
+    }
+    $datos = @gzdecode($comprimido);
+    return (false === $datos) ? null : $datos;
 }
 
 /**

@@ -763,7 +763,7 @@ function programaPrincipal(array $config)
             logger(NivelLog::Depuracion, "Evaluando si leer de la caché {$cache_file}");
             if (false === $config['force']) {
                 if (file_exists($cache_file)) {
-                    $cache = json_decode((string) file_get_contents($cache_file), $assoc = true);
+                    $cache = json_decode((string) leerCache($cache_file), $assoc = true); // null si no se puede leer: se recalcula
                     if (is_array($cache) && ($cache['firma'] ?? null) === $firma && array_key_exists('poligonos', $cache)) {
                         $coberturas[$sensor]['polygons'] = $cache['poligonos'];
                         logger(NivelLog::Detalle, "Leyendo caché del fichero >{$cache_file}<");
@@ -806,7 +806,7 @@ function programaPrincipal(array $config)
                 if (-1 == $config['max-range']) {
                     logger(NivelLog::Detalle, "Guardando caché para el sensor >{$sensor}< en >{$cache_file}<");
                     crearCarpetaResultados(directorioCache() . $sensor);
-                    if (!escribirAtomico($cache_file, (string) json_encode(array('firma' => $firma, 'poligonos' => $coberturas[$sensor]['polygons'])))) {
+                    if (!escribirCache($cache_file, (string) json_encode(array('firma' => $firma, 'poligonos' => $coberturas[$sensor]['polygons'])))) {
                         logger(NivelLog::Aviso, "No se pudo guardar la caché >{$cache_file}<, se recalculará la próxima vez");
                     }
                 }

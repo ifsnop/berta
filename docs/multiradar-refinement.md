@@ -145,7 +145,7 @@ item X8 tests that the per-degree areas add up to the union.
 
 ## 7. Cache and progress
 
-- **Cache:** the result of a level is stored in `cache/multi/` under the SHA-1 of a cache version
+- **Cache:** the result of a level is stored, gzip-compressed (`.ser.gz`), in `cache/multi/` under the SHA-1 of a cache version
   (`BERTA_MULTI_CACHE_VERSION`), the flight level, the radar names and the serialized input polygons. Any change to a single-radar coverage (new screening,
   forced range `-m`, cone `-c`, a fix in the maths) gives a different key, so stale results are never
   reused; `-f` does not need to clear it.

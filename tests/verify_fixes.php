@@ -72,6 +72,7 @@ $ITEMS = [
     ['O11', 'Output/options', 'Experimental --geopotential: flight levels at their geometric height (h = rH/(r-H)), own cache, same with -j, default unchanged', 'alturaNivelMetros()', 'check_O11', false],
     ['O12', 'Output/options', 'Log levels: -q only errors, default without detail/debug, -v detail, -vv debug, every line dated, result line only with -v, same with -j', 'logger(), NivelLog', 'check_O12', false],
     ['O13', 'Output/options', 'Out of memory: E> with PHP and system memory and what was being computed (memory limit, and a -j process killed by SIGKILL); PHP errors on stderr', 'vigilarMemoria(), textoProcesoMuerto()', 'check_O13', false],
+    ['O14', 'Output/options', 'Caches compressed with gzip (.json.gz, .ser.gz), read back on the next run, a corrupt file recomputed', 'escribirCache(), leerCache()', 'check_O14', false],
     ['E3', 'Maths', 'Fragile polygon union (20 m overlap, rounding): wrong points below the radar (= S1)', 'Change 6D', 'check_E3', false],
     ['E4', 'Maths', 'Terrain-shadow floor (staircase): not applicable, the PREDICT screening already includes the shadow', 'Q1: staircase flag removed', 'check_E4', false],
     ['E5', 'Maths', 'Feet constant 1/3.2808 instead of 0.3048', 'Change 1', 'check_E5', false],
@@ -134,11 +135,11 @@ function workspace(string $name, bool $datosPropios = false): string {
 }
 
 /**
- * Fichero de la caché monoradar de un sensor y nivel en $ws: cache/<s>/<s>-FL<nnn><sufijo>-<firma8>.json (la firma
+ * Fichero de la caché monoradar de un sensor y nivel en $ws: cache/<s>/<s>-FL<nnn><sufijo>-<firma8>.json.gz (la firma
  * va en el nombre, ver ficheroCacheMono()). Si hay varios (varias definiciones del sensor), el más reciente.
  */
 function cache_mono(string $ws, string $s, int $fl, string $sufijo = ''): ?string {
-    $f = glob(sprintf('%s/cache/%s/%s-FL%03d%s-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].json', $ws, $s, $s, $fl, $sufijo)) ?: [];
+    $f = glob(sprintf('%s/cache/%s/%s-FL%03d%s-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].json.gz', $ws, $s, $s, $fl, $sufijo)) ?: [];
     usort($f, fn($a, $b) => filemtime($b) <=> filemtime($a));
     return $f[0] ?? null;
 }
@@ -703,7 +704,7 @@ function check_X7(): array {
         $niveles = []; foreach ($pm as [$_, $k, $body]) $niveles[(int) $k] = kml_polygons($body);
         $mono = []; $la0 = 90; $la1 = -90; $lo0 = 180; $lo1 = -180;
         foreach ($S as $s) {
-            $j = json_decode((string) @file_get_contents((string) cache_mono($ws, $s, $fl)), true);
+            $j = json_decode((string) @gzdecode((string) @file_get_contents((string) cache_mono($ws, $s, $fl))), true);
             $mono[$s] = is_array($j['poligonos'] ?? null) ? $j['poligonos'] : [];
             foreach ($mono[$s] as $ring) foreach ($ring as [$a, $b]) { $la0 = min($la0, $a); $la1 = max($la1, $a); $lo0 = min($lo0, $b); $lo1 = max($lo1, $b); }
         }
@@ -824,8 +825,8 @@ function check_O7(): array {
     // caché antigua con un anillo vacío
     rmtree("$ws/RESULTADOS");
     @mkdir("$ws/cache/zshort", 0775, true);
-    $c = cache_mono($ws, 'zshort', 300) ?? "$ws/cache/zshort/zshort-FL300-00000000.json"; // el que leería BERTA
-    file_put_contents($c, '[[]]'); touch($c, time() + 60); clearstatcache();
+    $c = cache_mono($ws, 'zshort', 300) ?? "$ws/cache/zshort/zshort-FL300-00000000.json.gz"; // el que leería BERTA
+    file_put_contents($c, gzencode('[[]]')); touch($c, time() + 60); clearstatcache();
     $r = berta($ws, ['-r', 'zshort', '-s', '300', '-z']);
     if (crashed($r)) $bad[] = 'crash with an old [[]] cache';
     elseif (mono_kml($ws, 'zshort', 300) !== null) $bad[] = 'KML written from an old [[]] cache';
@@ -972,6 +973,40 @@ function check_O12(): array {
         : res('FIXED', "-q silent (errors still shown), default {$porDefecto} lines without V>/D>, -v adds V>, -vv/-v -v adds D>, every line dated, result line only with -v (V>), -q -v rejected, same with -j 2");
 }
 
+function check_O14(): array {
+    $ws = workspace('O14');
+    $bad = [];
+    $args = ['-1', '-2', '-r', 'barajas paracuellos1', '-s', '100', '-z'];
+    $r = berta($ws, $args);
+    if (crashed($r)) return res('ERROR', "first run failed (code {$r[0]})");
+    $ref = multi_kml($ws, 100);
+    $mono = cache_mono($ws, 'barajas', 100);
+    $multi = files_under("$ws/cache/multi", '/\.ser\.gz$/');
+    $sinComprimir = array_merge(files_under("$ws/cache", '/\.json$/'), files_under("$ws/cache", '/\.ser$/'));
+    if ($sinComprimir) $bad[] = count($sinComprimir) . ' uncompressed cache files';
+    if (null === $mono || !$multi) return res('OPEN', 'no .json.gz single-radar or .ser.gz multi-radar cache');
+    foreach ([$mono, $multi[0]] as $f) {
+        $raw = (string) file_get_contents($f);
+        if ("\x1f\x8b" !== substr($raw, 0, 2) || false === ($dec = @gzdecode($raw))) { $bad[] = basename($f) . ' is not gzip'; continue; }
+        if (str_ends_with($f, '.json.gz') && !is_array(json_decode($dec, true)['poligonos'] ?? null)) $bad[] = 'single-radar cache does not hold {firma, poligonos}';
+        if (str_ends_with($f, '.ser.gz') && !str_starts_with($dec, 'a:')) $bad[] = 'multi-radar cache is not a serialized array';
+        if (strlen($raw) * 1.5 > strlen($dec)) $bad[] = basename($f) . sprintf(' barely compressed (%d of %d bytes)', strlen($raw), strlen($dec));
+    }
+    // segunda ejecución: lee las dos cachés y da lo mismo
+    $r = berta($ws, array_merge($args, ['-v']));
+    if (!str_contains($r[2], 'Leyendo caché del fichero') || !str_contains($r[2], 'recuperado de la caché')) $bad[] = 'second run did not read the caches';
+    if (multi_kml($ws, 100) !== $ref) $bad[] = 'second run (from the caches) gives another multi-radar KML';
+    // un fichero corrupto (truncado) no rompe la ejecución: se recalcula y se reescribe
+    file_put_contents($mono, substr((string) file_get_contents($mono), 0, 40));
+    file_put_contents($multi[0], 'basura');
+    $r = berta($ws, array_merge($args, ['-v']));
+    if (crashed($r)) $bad[] = "run with corrupt caches failed (code {$r[0]})";
+    elseif (multi_kml($ws, 100) !== $ref) $bad[] = 'run with corrupt caches gives another multi-radar KML';
+    elseif (false === @gzdecode((string) file_get_contents($mono))) $bad[] = 'corrupt single-radar cache was not rewritten';
+    return $bad ? res('OPEN', implode('; ', $bad))
+        : res('FIXED', 'single-radar .json.gz and multi-radar .ser.gz are gzip, no uncompressed files; the next run reads both and gives the same KML; corrupt files are recomputed and rewritten');
+}
+
 function check_O13(): array {
     $ws = workspace('O13');
     $bad = [];
@@ -1025,7 +1060,7 @@ function check_O11(): array {
     if (!str_contains($kB, 'FL400 (12.215 m)') || !str_contains($kB, 'geopotencial')) return res('OPEN', '--geopotential KML label/name does not show the geometric height or the option');
     $cA = (string) cache_mono($wsA, 'paracuellos1', 400); $cB = (string) cache_mono($wsB, 'paracuellos1', 400, '-geo');
     if (!is_file($cA) || !is_file($cB) || null !== cache_mono($wsB, 'paracuellos1', 400)) return res('OPEN', 'caches are not kept apart (-geo file expected only with --geopotential)');
-    $fA = json_decode((string) file_get_contents($cA), true)['firma'] ?? null; $fB = json_decode((string) file_get_contents($cB), true)['firma'] ?? null;
+    $fA = json_decode((string) gzdecode((string) file_get_contents($cA)), true)['firma'] ?? null; $fB = json_decode((string) gzdecode((string) file_get_contents($cB)), true)['firma'] ?? null;
     if (!$fA || $fA === $fB) return res('OPEN', 'the --geopotential cache has the same fingerprint as the default one');
     $lista = function (string $ws): array {
         $out = [];
@@ -1303,14 +1338,14 @@ function check_W3(): array {
     if (file_exists("$ws/cache")) $bad[] = './cache was created with --cache-dir';
     if ($huellas("$ws/RESULTADOS") !== $ref) $bad[] = 'output differs from the run with ./cache';
     foreach (['barajas', 'paracuellos1'] as $s) foreach ([100, 102, 104] as $fl) if (null === cache_mono("$ws/otra", $s, $fl)) $bad[] = "no mono cache for $s FL$fl under --cache-dir";
-    if (!files_under("$ws/otra/cache/multi", '/\.ser$/')) $bad[] = 'no multi-radar cache under --cache-dir';
+    if (!files_under("$ws/otra/cache/multi", '/\.ser\.gz$/')) $bad[] = 'no multi-radar cache under --cache-dir';
     // dos definiciones de barajas (alcance distinto) con el mismo nombre: cada una con su fichero, y ninguna se
     // recalcula al volver a ella (rename() de escribirAtomico() cambiaría el inodo)
     mkdir("$ws/otra/datos/radar_data.rbk", 0775, true);
     rdb_variant("$ws/spain.tsk/radar_data.rbk/barajas.rdb", "$ws/otra/datos/radar_data.rbk/barajas.rdb", ['secondaryMaximumRange' => '120']);
     $uno = ['-r', 'barajas', '-s', '100', '-z', '--cache-dir', 'otra/cache'];
     berta($ws, array_merge($uno, ['-d', 'otra/datos']));
-    $ficheros = glob("$ws/otra/cache/barajas/barajas-FL100-*.json");
+    $ficheros = glob("$ws/otra/cache/barajas/barajas-FL100-*.json.gz");
     if (count($ficheros) !== 2) $bad[] = count($ficheros) . ' cache files for two definitions of barajas FL100 (expected 2)';
     $inodos = array_map('fileinode', $ficheros);
     berta($ws, $uno); berta($ws, array_merge($uno, ['-d', 'otra/datos'])); clearstatcache();
