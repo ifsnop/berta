@@ -8,7 +8,7 @@ if ('' === (string) ini_get('error_log')) {
 ini_set('memory_limit', getenv('BERTA_MEMORY_LIMIT') ?: '5G'); // BERTA_MEMORY_LIMIT: otro límite (los procesos de -j lo heredan)
 
 // DEFINICIÓN DE CONSTANTES
-const BERTA_VERSION = '2.1'; // versión del programa (etiqueta git del mismo nombre)
+const BERTA_VERSION = '2.2'; // versión del programa (etiqueta git del mismo nombre)
 const BERTA_RADIO_TERRESTRE = 6371000.0; // radio medio; sólo para estimaciones: el cálculo usa k·R_dir por acimut (P2)
 const BERTA_MILLA_NAUTICA_EN_METROS = 1852.0; // metros equivalentes a 1 milla nautica
 const BERTA_GUARDAR_POR_NIVEL = 0; // puntero para el array de resultados

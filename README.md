@@ -126,7 +126,7 @@ Messages go to stderr, so stdout only carries the `-l` list and the help.
 | `-v`, `--verbose` | also per radar, level and file detail (`V>`) |
 | `-vv` | also debugging: memory, internal timings and parameters (`D>`) |
 
-Each line starts with the date and its level letter (`2026-12-14 21:53:25.962 I> BERTA 2.0`), result lines
+Each line starts with the date and its level letter (`2026-12-14 21:53:25.962 I> BERTA 2.2`), result lines
 included: areas and minimum-altitude bands are `I>`, and the final line saying where the output went is `V>`. With `-j`, the processes use the same
 level and their lines carry a `[k/N]` tag. `-q` and `-v` cannot be combined.
 
