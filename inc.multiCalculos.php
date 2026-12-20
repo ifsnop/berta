@@ -284,12 +284,9 @@ function multi_refinamiento(array $mr_polygons, string $flWithPad): array
 	// BERTA_MULTI_CACHE_VERSION: los resultados de antes de normalizar las entradas (multi_refinar) no se reutilizan
 	$clave = sha1(BERTA_MULTI_CACHE_VERSION . '|' . $flWithPad . '|' . implode(',', array_keys($mr_polygons)) . '|' . serialize($mr_polygons));
 	$ruta = directorioCache() . "multi" . DIRECTORY_SEPARATOR . $clave[0] . $clave[1] . DIRECTORY_SEPARATOR;
-	$fichero = $ruta . $clave . ".ser";
-	if (is_file($fichero)) {
-		$cacheado = unserialize(
-			(string) file_get_contents($fichero),
-			['allowed_classes' => [MR\Polygon::class, MR\Point::class]]
-		);
+	$fichero = $ruta . $clave . ".ser.gz"; // comprimido con gzip, ver escribirCache()
+	if (is_file($fichero) && null !== ($contenido = leerCache($fichero))) {
+		$cacheado = @unserialize($contenido, ['allowed_classes' => [MR\Polygon::class, MR\Point::class]]);
 		if (is_array($cacheado) && isset($cacheado['celdas'], $cacheado['union'])) {
 			logger(NivelLog::Depuracion, "Multicobertura recuperada de la caché {$fichero}");
 			logger(NivelLog::Detalle, "Refinamiento " . (ctype_digit($flWithPad) ? "FL" : "") . "{$flWithPad}: recuperado de la caché, " . count($cacheado['celdas']) . " zonas");
@@ -299,7 +296,7 @@ function multi_refinamiento(array $mr_polygons, string $flWithPad): array
 
 	$resultado = multi_refinar($mr_polygons, $flWithPad);
 	crearCarpetaResultados($ruta);
-	if (!escribirAtomico($fichero, serialize($resultado))) {
+	if (!escribirCache($fichero, serialize($resultado))) {
 		logger(NivelLog::Aviso, "No se pudo guardar la caché multiradar >{$fichero}<");
 	}
 	return $resultado;
