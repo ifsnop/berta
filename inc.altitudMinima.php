@@ -284,10 +284,10 @@ function altitudMinimaMapa(array $config, array $mapa): void
         "Opciones" => $opciones ? implode(", ", $opciones) : "ninguna",
     ));
 
-    // leyenda (sólo dentro del KMZ): hasta BERTA_ALTMIN_FILAS_LEYENDA niveles del barrido repartidos por igual
+    // leyenda (sólo dentro del KMZ y sin --no-legend): hasta BERTA_ALTMIN_FILAS_LEYENDA niveles del barrido repartidos por igual
     $leyenda = "";
     $adjuntos = array();
-    if (!$config['disable-kmz']) {
+    if ($config['leyenda'] && !$config['disable-kmz']) {
         $filas = array();
         $n = min(BERTA_ALTMIN_FILAS_LEYENDA, count($niveles));
         for ($i = 0; $i < $n; $i++) {

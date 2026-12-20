@@ -53,6 +53,10 @@ by radar (`MONO/<radar>/<radar>-FL<nnn>.kmz`). `--mono-layout level` or `--mono-
 the two (`both` is the default). It changes nothing else: `MULTI/` is not affected, and with `-2` alone there is no
 single-radar output.
 
+Multi-radar KMZ files include a colour legend. `--no-legend` leaves it out, here and in the minimum coverage altitude
+map below; the rest of the KMZ is the same. There is never a legend with `-z` (plain KML), in single-radar files or in
+the multi-radar files of `-u`, and the option is accepted there without effect.
+
 ## Minimum Coverage Altitude Map
 
 With a flight-level sweep, `--min-altitude[=K]` writes a single map where every point is coloured by the **lowest level of the sweep at which it has coverage**. It is the vector equivalent of PREDICT's minimum visible heights.
@@ -63,7 +67,7 @@ php main.php -2 -r "barajas paracuellos1 valladolid" -s 10,400,10 --min-altitude
 
 * With `-2`, one map per radar set for the area covered by at least `K` radars (`MULTI/<set>/altitud-minima-k1-FL010-400.kmz`). `K` defaults to 1. With `-1` (the default without `-2`), one map per radar (`MONO/<radar>/<radar>-altitud-minima-FL010-400.kmz`, or `MONO/<radar>-altitud-minima-FL010-400.kmz` with `--mono-layout level`).
 * One band per level of the sweep: the step of `-s` sets the resolution. Each band's description gives its area and the area covered up to that level.
-* The colour legend is included in KMZ output.
+* The colour legend is included in KMZ output, unless `--no-legend` is given.
 
 ![Minimum coverage altitude map of barajas, paracuellos1 and valladolid](docs/min-altitude-map.png)
 
