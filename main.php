@@ -169,13 +169,17 @@ function verbosidadOpciones(array $options): ?int
  * Revisa la línea de comandos con las mismas reglas que getopt(): opciones cortas agrupables ("-zc"), con valor
  * pegado o en el argumento siguiente ("-s100", "-s 100"); largas con valor obligatorio ("--palette x" o
  * "--palette=x") u opcional (sólo "--min-altitude=2"). Devuelve los problemas encontrados, uno por línea: opciones
- * que no existen (con una sugerencia si se parecen a una que sí), opciones sin el valor que necesitan y
- * argumentos sueltos, que BERTA no usa y que harían que getopt() dejase de leer las opciones siguientes.
+ * que no existen (con una sugerencia si se parecen a una que sí), opciones sin el valor que necesitan,
+ * argumentos sueltos, que BERTA no usa y que harían que getopt() dejase de leer las opciones siguientes, y
+ * opciones con valor dadas más de una vez, con su forma corta o larga ("-s 100 --steps 120"): getopt() las
+ * devuelve como lista, o con las dos claves, y se usaba una sin avisar o se acababa en un TypeError. Las
+ * opciones sin valor sí se pueden repetir (-vv sube el detalle del log).
  *
  * @param string[] $args argumentos sin el nombre del programa
+ * @param array<string, string> $equivalentes opción corta => su forma larga ('s' => 'steps')
  * @return string[]
  */
-function problemasArgumentos(array $args, string $shortopts, array $longopts): array
+function problemasArgumentos(array $args, string $shortopts, array $longopts, array $equivalentes = array()): array
 {
     $largas = array(); // nombre => '' (sin valor), ':' (obligatorio) u '::' (opcional)
     foreach ($longopts as $opcion) {
@@ -207,6 +211,11 @@ function problemasArgumentos(array $args, string $shortopts, array $longopts): a
     };
 
     $problemas = array();
+    $vistas = array(); // opción con valor, por su forma larga si la tiene => veces que aparece
+    $contar = function (string $opcion) use (&$vistas, $equivalentes): void {
+        $clave = $equivalentes[$opcion] ?? $opcion;
+        $vistas[$clave] = ($vistas[$clave] ?? 0) + 1;
+    };
     $anterior = null; // opción larga anterior con valor opcional y sin "=", para explicar un valor suelto
     $conValor = null; // última opción que tomó un valor ("r", "radar-list"...), para explicar los radares sin comillas
     for ($i = 0, $n = count($args); $i < $n; $i++) {
@@ -222,6 +231,9 @@ function problemasArgumentos(array $args, string $shortopts, array $longopts): a
             $nombre = $partes[0];
             $anterior = null;
             $conValor = (array_key_exists($nombre, $largas) && '' !== $largas[$nombre]) ? $nombre : null;
+            if (array_key_exists($nombre, $largas) && '' !== $largas[$nombre]) {
+                $contar($nombre);
+            }
             if (!array_key_exists($nombre, $largas)) {
                 $problemas[] = "La opción --{$nombre} no existe" . $parecida($nombre);
             } elseif (':' === $largas[$nombre] && !isset($partes[1])) {
@@ -248,6 +260,7 @@ function problemasArgumentos(array $args, string $shortopts, array $longopts): a
                 }
                 if ('' !== $cortas[$c]) { // el resto del argumento, o el siguiente, es su valor
                     $conValor = $c;
+                    $contar($c);
                     if ($j + 1 >= $m && ':' === $cortas[$c]) {
                         if ($i + 1 < $n) {
                             $i++;
@@ -269,6 +282,14 @@ function problemasArgumentos(array $args, string $shortopts, array $longopts): a
         }
         $problemas[] = "Argumento no esperado: {$arg}{$pista}";
         $anterior = null;
+    }
+    $cortaDe = array_flip($equivalentes);
+    foreach ($vistas as $opcion => $veces) {
+        if ($veces > 1) {
+            $forma = isset($largas[$opcion]) ? (isset($cortaDe[$opcion]) ? "-{$cortaDe[$opcion]}/--{$opcion}" : "--{$opcion}") : "-{$opcion}";
+            $problemas[] = "La opción {$forma} aparece {$veces} veces: indíquela una sola vez" .
+                (('radar-list' === $opcion) ? " (varios radares van en una lista entre comillas: -r \"radar1 radar2\")" : "");
+        }
     }
     return $problemas;
 }
@@ -395,7 +416,9 @@ function programaPrincipal(array $config)
         "progress", "json", "cache-dir:", "rdb-dir:", "mono-layout:", "no-legend", "filter:", "level-first");
     // getopt() ignora en silencio las opciones que no conoce y deja de leer en el primer argumento suelto (por
     // ejemplo "-r barajas paracuellos1" sin comillas también descartaba todo lo que venía detrás): se revisa antes
-    $problemas = problemasArgumentos(array_slice($_SERVER['argv'] ?? array(), 1), $shortopts, $longopts);
+    $equivalentes = array('r' => 'radar-list', 'm' => 'max-range', 'd' => 'radar-data', 's' => 'steps', 'F' => 'filter',
+        'k' => 'screening-file', 'j' => 'jobs', 'O' => 'output-dir'); // opciones con valor que tienen las dos formas
+    $problemas = problemasArgumentos(array_slice($_SERVER['argv'] ?? array(), 1), $shortopts, $longopts, $equivalentes);
     if ($problemas) {
         foreach ($problemas as $problema) {
             logger(NivelLog::Error, "{$problema}");
@@ -446,11 +469,7 @@ function programaPrincipal(array $config)
                 break;
             case 'radar-data':
             case 'd':
-                if (is_array($value)) {
-                    logger(NivelLog::Error, "Solo se puede especificar un path para la base de datos de radares");
-                    exit(-1);
-                }
-                $config['radar-data'] = $value;
+                $config['radar-data'] = $value; // una sola vez: problemasArgumentos()
                 break;
             case 'radar-list':
             case 'r':

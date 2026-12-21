@@ -68,7 +68,7 @@ $ITEMS = [
     ['O7', 'Output/options', 'A level without coverage must not produce a KML (above or below the radar, or from an old cache)', 'Change 5c', 'check_O7', false],
     ['O8', 'Output/options', 'Output directory fixed to ./RESULTADOS (-O DIR to choose it, also with -j)', 'rutasSalida()', 'check_O8', false],
     ['O9', 'Output/options', 'Minimum coverage altitude map (--min-altitude): each point in the band of its lowest covered level, same with -j', 'inc.altitudMinima.php', 'check_O9', false],
-    ['O10', 'Output/options', 'Unknown options and stray arguments were silently ignored (they must stop the run with an error and the help)', 'problemasArgumentos()', 'check_O10', false],
+    ['O10', 'Output/options', 'Unknown options, stray arguments and options with a value given twice were silently ignored or crashed (they must stop the run with an error and the help)', 'problemasArgumentos()', 'check_O10', false],
     ['O11', 'Output/options', 'Experimental --geopotential: flight levels at their geometric height (h = rH/(r-H)), own cache, same with -j, default unchanged', 'alturaNivelMetros()', 'check_O11', false],
     ['O12', 'Output/options', 'Log levels: -q only errors, default without detail/debug, -v detail, -vv debug, every line dated, result line only with -v, same with -j', 'logger(), NivelLog', 'check_O12', false],
     ['O13', 'Output/options', 'Out of memory: E> with PHP and system memory and what was being computed (memory limit, and a -j process killed by SIGKILL); PHP errors on stderr', 'vigilarMemoria(), textoProcesoMuerto()', 'check_O13', false],
@@ -916,6 +916,13 @@ function check_O10(): array {
         [['-x', '-r', 'barajas'], '-x'],
         [['-r', 'barajas', '--palete=turbo'], '--palette'],
         [['-r', 'barajas', '--palette'], '--palette'],
+        // una opción con valor dos veces: getopt() da una lista (TypeError) o las dos formas (se usaba una sin avisar)
+        [['-r', 'barajas', '-s', '100', '-s', '120'], '-s/--steps aparece 2 veces'],
+        [['-r', 'barajas', '-s100', '--steps=120'], '-s/--steps aparece 2 veces'],
+        [['-r', 'barajas', '-r', 'paracuellos1', '-s', '100'], '-r "radar1 radar2"'],
+        [['-r', 'barajas', '-s', '100', '--palette', 'turbo', '--palette=magma'], '--palette aparece 2 veces'],
+        [['-r', 'barajas', '-s', '100', '--min-altitude=1', '--min-altitude=2'], '--min-altitude aparece 2 veces'],
+        [['-r', 'barajas', '-s', '100', '-j1', '-j', '2'], '-j/--jobs aparece 2 veces'],
     ];
     $bad = [];
     foreach ($malas as [$args, $esperado]) {
@@ -926,12 +933,13 @@ function check_O10(): array {
         elseif (!str_contains($r[1], '--radar-list')) $bad[] = "no help after the error: $linea";
     }
     if (file_exists("$ws/RESULTADOS")) $bad[] = 'a rejected command line still computed coverage';
-    foreach ([['-l'], ['-l', '-zc', '-s100', '-j2'], ['-l', '--palette', 'turbo', '--min-altitude=2'], ['-l', '--radar-list=barajas', '--steps', '10,20,5']] as $args) {
+    foreach ([['-l'], ['-l', '-zc', '-s100', '-j2'], ['-l', '--palette', 'turbo', '--min-altitude=2'], ['-l', '--radar-list=barajas', '--steps', '10,20,5'],
+        ['-l', '-z', '-z', '-c', '--cone', '-1', '-1']] as $args) { // las opciones sin valor sí se pueden repetir
         $r = berta($ws, $args);
         if ($r[0] !== 0 || str_contains($r[2], 'E>')) $bad[] = 'valid line rejected: ' . implode(' ', $args);
     }
     return $bad ? res('OPEN', implode('; ', $bad))
-        : res('FIXED', count($malas) . ' bad command lines (unknown long/short option, stray radar, typo, missing value) stop with an error naming it and the help; 4 valid lines accepted');
+        : res('FIXED', count($malas) . ' bad command lines (unknown long/short option, stray radar, typo, missing value, option with a value given twice in short or long form) stop with an error naming it and the help; 5 valid lines accepted, repeated flags included');
 }
 
 function check_O12(): array {
