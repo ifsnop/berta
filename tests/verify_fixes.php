@@ -98,6 +98,7 @@ $ITEMS = [
     ['W14', 'Web support', '--no-legend: KMZ without the legend image and its ScreenOverlay (multi-radar and minimum altitude map), the rest identical, also with -j', 'KML_leyenda_overlay()', 'check_W14', false],
     ['W15', 'Web support', 'Filters listed per sensor in -l --json (a malformed one with its error); -F rejects unknown, repeated, foreign or malformed filters before writing anything', 'inc.filtros.php', 'check_W15', false],
     ['W16', 'Web support', '-F removes the sectors (slant range, azimuth, flight levels) of each radar filter from single-radar, multi-radar and minimum altitude output, same with -j, cache unfiltered', 'recortarConFiltro()', 'check_W16', false],
+    ['W17', 'Web support', '--level-first: each KML document name starts with its level, and the multi-radar set loses "Multi N radares: "; without it the names are unchanged, also with -j', 'KML_nombre_documento()', 'check_W17', false],
     ['W10', 'Web support', 'x.rdb (with a primary) and x-psr.rdb: x-psr always comes from x-psr.rdb, with an N> warning naming both, in -l and the calculation', 'fusionarSensores()', 'check_W10', false],
     ['R1', 'Regression', 'Coverage matches the PREDICT reference GeoTIFFs (tests/predict/cases.json)', 'tests/predict_geotiff_compare.php', 'check_R1', false],
     ['Q1', 'Open question', 'What are the PREDICT screening points? (decides E4) — answered', 'manual', 'check_Q', false],
@@ -1685,6 +1686,63 @@ function check_W14(): array {
     rmtree("$ws/RESULTADOS");
     return $bad ? res('OPEN', implode('; ', $bad))
         : res('FIXED', 'multi-radar and minimum altitude KMZ: legend by default; with --no-legend no image nor ScreenOverlay and the rest identical (-j 1 and -j 2), same cache files; accepted with -1, -u and -2 -z');
+}
+
+function check_W17(): array {
+    $ws = workspace('W17', true);
+    file_put_contents("$ws/spain.tsk/radar_data.rbk/paracuellos1.filter", "0,10,0,360,0,400\n");
+    $bad = [];
+    // nombre del documento de cada KML ('' si no lo tiene) y el KML sin él
+    $ejecuta = function (array $args) use ($ws, &$bad): array {
+        rmtree("$ws/RESULTADOS");
+        $r = berta($ws, array_merge(['-r', 'barajas paracuellos1', '-z', '-F', 'paracuellos1.filter'], $args));
+        if (crashed($r)) $bad[] = implode(' ', $args) . ": run failed (code {$r[0]})";
+        $res = [];
+        foreach (files_under("$ws/RESULTADOS", '/\.kml$/') as $f) {
+            $kml = (string) file_get_contents($f);
+            $nombre = preg_match('#<Document>\s*<name>([^<]*)</name>#', $kml, $m) ? $m[1] : '';
+            $res[substr($f, strlen("$ws/RESULTADOS") + 1)] = [$nombre, preg_replace('#(<Document>\s*<name>)[^<]*#', '$1', $kml, 1)];
+        }
+        ksort($res);
+        return $res;
+    };
+    // nombres de ahora, que no deben cambiar sin la opción, y los que da --level-first
+    $fijos = [
+        'MONO/100/paracuellos1-FL100.kml' => ['paracuellos1 · FL100 · cono · filtro paracuellos1.filter', 'FL100 · paracuellos1 · cono · filtro paracuellos1.filter'],
+        'MULTI/baras_para1/100.kml' => ['Multi 2 radares: baras_para1 · FL100 · cono · filtro paracuellos1.filter', 'FL100 · baras_para1 · cono · filtro paracuellos1.filter'],
+        'MULTI/baras_para1/altitud-minima-k1-FL100-120.kml' => ['Multi 2 radares: baras_para1 · altitud mínima ≥1 · FL100–120 · cono · filtro paracuellos1.filter', 'FL100–120 · altitud mínima ≥1 · baras_para1 · cono · filtro paracuellos1.filter'],
+        'MONO/barajas/barajas-altitud-minima-FL100-120.kml' => ['barajas · altitud mínima · FL100–120 · cono', 'FL100–120 · altitud mínima · barajas · cono'],
+    ];
+    // la regla, escrita aparte de BERTA: el nivel (o el barrido) delante, sin "Multi N radares: "
+    $primero = function (string $n): string {
+        $p = explode(' · ', $n);
+        $p[0] = (string) preg_replace('/^Multi \d+ radares: /', '', $p[0]);
+        return implode(' · ', str_starts_with($p[1] ?? '', 'altitud mínima')
+            ? array_merge([$p[2], $p[1], $p[0]], array_slice($p, 3)) : array_merge([$p[1], $p[0]], array_slice($p, 2)));
+    };
+    $vistos = 0;
+    foreach ([['-1', '-2', '-c', '-s', '100'], ['-1', '-2', '-c', '-s', '100,120,20', '--min-altitude']] as $args) {
+        $texto = implode(' ', $args);
+        $sin = $ejecuta($args);
+        foreach ($sin as $f => [$n]) {
+            if ('' === $n || !preg_match('/ · (FL\d{3}|FL\d{3}–\d{3}|altitud mínima)( · |$)/', $n)) $bad[] = "$texto: $f has no level in its name '$n'";
+            if (isset($fijos[$f]) && $fijos[$f][0] !== $n) $bad[] = "$texto: $f is called '$n' without --level-first (expected '{$fijos[$f][0]}')";
+        }
+        foreach (['1', '2'] as $j) {
+            $con = $ejecuta(array_merge($args, ['--level-first', '-j', $j]));
+            if (array_keys($con) !== array_keys($sin)) { $bad[] = "$texto --level-first -j $j: different files"; continue; }
+            foreach ($con as $f => [$n, $resto]) {
+                if ($n !== $primero($sin[$f][0])) $bad[] = "$texto --level-first -j $j: $f is called '$n' (expected '{$primero($sin[$f][0])}')";
+                if (isset($fijos[$f]) && $fijos[$f][1] !== $n) $bad[] = "$texto --level-first -j $j: $f is called '$n' (expected '{$fijos[$f][1]}')";
+                if (isset($fijos[$f])) $vistos++;
+                if ($resto !== $sin[$f][1]) $bad[] = "$texto --level-first -j $j: $f differs in more than the document name";
+            }
+        }
+    }
+    if (!$bad && $vistos !== 2 * (count($fijos) + 2)) $bad[] = "only $vistos of " . 2 * (count($fijos) + 2) . " expected names checked"; // los dos primeros salen en los dos casos
+    rmtree("$ws/RESULTADOS");
+    return $bad ? res('OPEN', implode('; ', $bad))
+        : res('FIXED', 'single-radar, multi-radar and minimum altitude names unchanged without the option; with --level-first the level or sweep first and no "Multi N radares: ", the rest of each KML identical, -j 1 and -j 2');
 }
 
 function check_W15(): array {

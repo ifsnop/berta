@@ -174,12 +174,22 @@ function KML_formato_nivel(int $fl): string
  * con " · " (por ejemplo "barajas · FL100 · cono"). Antes todos se llamaban "BERTA-<FL>" y, con muchos ficheros
  * cargados en Google Earth, no se distinguían.
  *
- * @param string $radares radar (mono) o "Multi N radares: <conjunto>" (multi)
- * @param string[] $etiquetas opciones del cálculo ("cono", "60 NM", "única")
+ * Con --level-first (nivelPrimero()) el nivel va delante y el conjunto multiradar sin "Multi N radares: "
+ * ("FL100 · alcoa_monfe · cono"): Google Earth y KITE recortan los nombres largos por el final, y con muchos radares
+ * el nivel quedaba fuera. El conjunto ya da nombre al directorio, y la lista de radares sigue en la descripción.
+ *
+ * @param string $radares radar (mono) o el nombre del directorio del conjunto (multi)
+ * @param string $nivel nivel ("FL100", textoNivel()) o barrido ("FL010–400") del documento
+ * @param string[] $etiquetas lo que va entre el estudio y las opciones ("altitud mínima ≥1") y las opciones del
+ *        cálculo ("cono", "60 NM", "única")
  */
-function KML_nombre_documento(string $radares, int $fl, array $etiquetas = array()): string
+function KML_nombre_documento(string $radares, string $nivel, array $etiquetas = array(), ?int $multi = null): string
 {
-    return implode(" · ", array_merge(array($radares, textoNivel($fl)), $etiquetas));
+    if (nivelPrimero()) {
+        return implode(" · ", array_merge(array($nivel, $radares), $etiquetas));
+    }
+    $radares = (null === $multi) ? $radares : "Multi {$multi} radares: {$radares}";
+    return implode(" · ", array_merge(array($radares, $nivel), $etiquetas));
 }
 
 /**
