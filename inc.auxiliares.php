@@ -75,6 +75,16 @@ function textoNivel(int $nivel): string
     return usarNivelesAGL() ? number_format($nivel, 0, ',', '.') . " ft AGL" : nombreNivel($nivel);
 }
 
+/** --level-first: el nombre de cada documento KML empieza por su nivel (ver KML_nombre_documento()). */
+function nivelPrimero(?bool $activar = null): bool
+{
+    static $activo = false;
+    if (null !== $activar) {
+        $activo = $activar;
+    }
+    return $activo;
+}
+
 /**
  * altitudeMode de los polígonos KML: pegados al suelo para los FL; con --agl, a la altura del nivel sobre el
  * terreno (relativeToGround), con la altura en metros de alturaNivelMetros() en cada vértice.

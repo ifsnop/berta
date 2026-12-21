@@ -83,6 +83,7 @@ $config = array(
     ),
     'mode' => array('monoradar' => true, 'multiradar' => false, 'multiradar_unica' => false, 'list' => false), // monoradar, multiradar
     'disable-kmz' => false,
+    'nivel-primero' => false, // --level-first: el nivel al principio del nombre de los documentos KML
     'leyenda' => true, // --no-legend la quita de los KMZ; no cambia las coberturas (no va en la firma de las cachés)
     'mono-layout' => 'both', // --mono-layout: MONO/<nivel>/ (level), MONO/<sensor>/ (sensor) o las dos (both)
     'jobs' => 1, // procesos en paralelo (-j); 'auto' = según núcleos y memoria
@@ -343,6 +344,7 @@ function printHelp()
             ['    --mono-layout ORDEN', 'Ficheros de cada radar en MONO/<nivel>/ (level), en MONO/<radar>/ (sensor) o en los dos (both, por defecto).'],
             ['-z, --disable-kmz', 'Escribe KML en vez de KMZ.'],
             ['    --no-legend', 'No incluye la leyenda de colores en los KMZ.'],
+            ['    --level-first', 'Nombre de cada documento KML con el nivel delante: "FL100 · conjunto · opciones", para que no lo corte Google Earth o KITE.'],
             ['-f, --force', 'Ignora la caché y recalcula.'],
             ['    --cache-dir DIR', 'Directorio de la caché (por defecto ./cache).'],
             ['    --progress', 'Marcas de progreso por stdout (BERTA-NIVELES, BERTA-TRABAJANDO, BERTA-NIVEL-TERMINADO), para otros programas.'],
@@ -390,7 +392,7 @@ function programaPrincipal(array $config)
     $shortopts .= "q"; // sólo errores en el log
     $shortopts .= "v"; // más detalle en el log (-vv: depuración)
     $longopts = array("radar-list:", "max-range:", "monoradar", "multiradar", "unica", "force", "list", "radar-data:", "help", "steps:", "cone", "disable-kmz", "screening-file:", "jobs:", "trabajador:", "output-dir:", "min-altitude::", "palette:", "geopotential", "agl", "dted:", "quiet", "verbose",
-        "progress", "json", "cache-dir:", "rdb-dir:", "mono-layout:", "no-legend", "filter:");
+        "progress", "json", "cache-dir:", "rdb-dir:", "mono-layout:", "no-legend", "filter:", "level-first");
     // getopt() ignora en silencio las opciones que no conoce y deja de leer en el primer argumento suelto (por
     // ejemplo "-r barajas paracuellos1" sin comillas también descartaba todo lo que venía detrás): se revisa antes
     $problemas = problemasArgumentos(array_slice($_SERVER['argv'] ?? array(), 1), $shortopts, $longopts);
@@ -550,6 +552,9 @@ function programaPrincipal(array $config)
                 $config['disable-kmz'] = true;
                 logger(NivelLog::Detalle, "Generación KMZ desactivada");
                 break;
+            case 'level-first':
+                $config['nivel-primero'] = true;
+                break;
             case 'no-legend':
                 $config['leyenda'] = false;
                 logger(NivelLog::Detalle, "Leyenda de colores desactivada");
@@ -694,6 +699,7 @@ function programaPrincipal(array $config)
         logger(NivelLog::Detalle, "DTED de >{$config['dted']}<: " . implode(", ", dted_directorios($config['dted'])));
     }
     usarNivelesAGL($config['agl']); // ídem: nombres de nivel, altura de los vértices y altitudeMode del KML
+    nivelPrimero($config['nivel-primero']); // --level-first: nombres de los documentos KML
 
     if (!class_exists('ZipArchive')) {
         logger(NivelLog::Aviso, "La clase ZipArchive no está instalada, generación de KMZ desactivada");
@@ -896,7 +902,7 @@ function programaPrincipal(array $config)
                 $opciones = etiquetasOpciones($config, false, array($sensor));
                 $kml = KML_generate_full_kml(
                     $coberturas[$sensor]['kml'],
-                    KML_nombre_documento($sensor, $fl, array_keys($opciones)),
+                    KML_nombre_documento($sensor, textoNivel($fl), array_keys($opciones)),
                     KML_descripcion(array(
                         "Radar" => $sensor,
                         "Nivel" => KML_formato_nivel($fl),
@@ -982,8 +988,7 @@ function programaPrincipal(array $config)
             sort($radaresUnicos);
             $kml_global = KML_generate_full_kml(
                 $kml_leyenda . $kml_mono . $kml_multi,
-                KML_nombre_documento("Multi " . count($radaresUnicos) . " radares: " . basename(rtrim($directorioMulti, "/\\")),
-                    $fl, array_keys($opciones)),
+                KML_nombre_documento(basename(rtrim($directorioMulti, "/\\")), textoNivel($fl), array_keys($opciones), count($radaresUnicos)),
                 KML_descripcion(array(
                     "Radares" => implode(", ", $radaresUnicos),
                     "Nivel" => KML_formato_nivel($fl),

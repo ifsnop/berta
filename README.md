@@ -57,6 +57,13 @@ Multi-radar KMZ files include a colour legend. `--no-legend` leaves it out, here
 map below; the rest of the KMZ is the same. There is never a legend with `-z` (plain KML), in single-radar files or in
 the multi-radar files of `-u`, and the option is accepted there without effect.
 
+Each KML document is named after what it shows, then its level and options: `barajas · FL100 · cono`, or
+`Multi 8 radares: fuera_grana_granv_lanze_lapaa_pozos_taboo_tener · FL000 · 3 filtros`. Google Earth and KITE cut long
+names at the end, so with many radars the level is lost. `--level-first` puts the level first and drops
+`Multi N radares:`, since the set already names the folder and the description lists the radars:
+`FL000 · fuera_grana_granv_lanze_lapaa_pozos_taboo_tener · 3 filtros`. The minimum coverage altitude map becomes
+`FL010–400 · altitud mínima ≥1 · <set>`. File and folder names do not change.
+
 ## Filters
 
 `-F` removes sectors from a radar's coverage (slant range, azimuth and flight levels), defined in text files next to

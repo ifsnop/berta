@@ -258,6 +258,7 @@ function argumentosTrabajador(array $config, int $k, int $n): array
     if ($config['agl']) array_push($args, '--agl', '--dted', (string) $config['dted']);
     if ($config['disable-kmz']) $args[] = '-z';
     if (!$config['leyenda']) $args[] = '--no-legend';
+    if ($config['nivel-primero']) $args[] = '--level-first';
     array_push($args, '-O', $config['path']['resultados']);
     array_push($args, '--cache-dir', directorioCache());
     array_push($args, '--mono-layout', $config['mono-layout']);

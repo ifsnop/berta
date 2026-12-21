@@ -72,7 +72,7 @@ function altitudMinimaMapas(array $config, ?string $directorioMulti): array
         foreach (array_unique($config['sensores']) as $sensor) {
             $dirs = altitudMinimaDirectoriosMono($config, $sensor);
             $mapas[] = array('trabajo' => $dirs['trabajo'], 'prefijo' => altitudMinimaPrefijo(null),
-                'radares' => $sensor, 'lista' => array($sensor), 'destino' => $dirs['destino'] . "{$sensor}-altitud-minima-{$rango}", 'k' => null);
+                'radares' => $sensor, 'conjunto' => $sensor, 'lista' => array($sensor), 'destino' => $dirs['destino'] . "{$sensor}-altitud-minima-{$rango}", 'k' => null);
         }
     }
     if (null !== $directorioMulti) {
@@ -80,7 +80,8 @@ function altitudMinimaMapas(array $config, ?string $directorioMulti): array
         $lista = array_values(array_unique($config['sensores']));
         sort($lista);
         $mapas[] = array('trabajo' => altitudMinimaTrabajo($directorioMulti), 'prefijo' => altitudMinimaPrefijo($k),
-            'radares' => "Multi " . count($lista) . " radares: " . basename(rtrim($directorioMulti, "/\\")), 'lista' => $lista,
+            'radares' => "Multi " . count($lista) . " radares: " . basename(rtrim($directorioMulti, "/\\")),
+            'conjunto' => basename(rtrim($directorioMulti, "/\\")), 'lista' => $lista,
             'destino' => $directorioMulti . "altitud-minima-k{$k}-{$rango}", 'k' => $k);
     }
     return $mapas;
@@ -267,11 +268,12 @@ function altitudMinimaMapa(array $config, array $mapa): void
     }
 
     $opciones = etiquetasOpciones($config, false, $mapa['lista']);
-    $nombre = implode(" · ", array_merge(array(
-        $mapa['radares'],
-        "altitud mínima" . ((null !== $mapa['k']) ? " ≥{$mapa['k']}" : ""),
-        "FL{$pad($fl['min'])}–{$pad($fl['max'])}",
-    ), array_keys($opciones)));
+    $barrido = "FL{$pad($fl['min'])}–{$pad($fl['max'])}";
+    $queEs = "altitud mínima" . ((null !== $mapa['k']) ? " ≥{$mapa['k']}" : "");
+    // --level-first: "FL010–400 · altitud mínima ≥1 · <conjunto>", sin "Multi N radares: " (ver KML_nombre_documento())
+    $nombre = implode(" · ", array_merge(nivelPrimero()
+        ? array($barrido, $queEs, $mapa['conjunto'])
+        : array($mapa['radares'], $queEs, $barrido), array_keys($opciones)));
     $descripcion = KML_descripcion(array(
         (1 == count($mapa['lista']) ? "Radar" : "Radares") => implode(", ", $mapa['lista']),
         "Mapa" => "nivel más bajo del barrido con cobertura" . ((null !== $alMenos) ? " de {$alMenos}" : ""),
