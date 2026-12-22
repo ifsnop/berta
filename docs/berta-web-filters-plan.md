@@ -5,7 +5,7 @@ not change berta-web. The contract is [filters.md](filters.md) §4, and the file
 classes and files below are those of that commit.
 
 **Goal (owner's request).** Users can add, change, delete and choose filters for the sensors. A filter removes sectors
-(slant range, azimuth, flight levels) from a sensor's coverage. A job uses at most one filter per sensor.
+(ground range, azimuth, flight levels) from a sensor's coverage. A job uses at most one filter per sensor.
 
 **Owner's decisions.** Adding, changing or deleting a filter of a SASSC sensor copies the sensor into the project, like
 changing its range. Filters travel with the sensor: a modified sensor also offers the filters it had. The secondary and
@@ -67,12 +67,12 @@ deleting `x` must not touch those filters. Go by the `base` of each listed senso
   error and cannot be chosen.
 - A dialog to manage a sensor's filters: list, add, edit and delete. Editing is a table of sectors with six columns
   (rho inicial, rho final, theta inicial, theta final, FL inicial, FL final) and buttons to add and remove rows. Say
-  next to the fields: distancia oblicua en NM; grados desde el norte geográfico, en sentido horario; el sector se quita.
+  next to the fields: distancia sobre el suelo en NM; grados desde el norte geográfico, en sentido horario; el sector se quita.
 - Saving from a table loses the comments of a file written by hand. Warn first, or also offer the text of the file.
 - On the first change to a SASSC sensor, say that it will be copied into the project, as when changing its range.
 - Job list: show the filter of each sensor.
-- Optional: draw the sectors of the chosen filter on the sensor map. Slant and ground range differ near the radar, so
-  it is only approximate there.
+- Optional: draw the sectors of the chosen filter on the sensor map. `rho` is ground range (WGS84
+  geodesic), so the drawing is exact at every level.
 - `public/manual.html`: what filters are and how to use them.
 
 ## 6. Saved selections (`lib/Selections.php`, `api/selections.php`)

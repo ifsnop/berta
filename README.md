@@ -66,7 +66,7 @@ names at the end, so with many radars the level is lost. `--level-first` puts th
 
 ## Filters
 
-`-F` removes sectors from a radar's coverage (slant range, azimuth and flight levels), defined in text files next to
+`-F` removes sectors from a radar's coverage (ground range, azimuth and flight levels), defined in text files next to
 its `.rdb`. A radar can have several and each run uses at most one per radar:
 
 ```

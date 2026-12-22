@@ -893,8 +893,7 @@ function programaPrincipal(array $config)
             if ($sectores && tieneCobertura($coberturas[$sensor]['polygons'])) {
                 $alcance = (-1 != $config['max-range']) ? $config['max-range']
                     : (float) $infoCoral[$sensor][str_ends_with($sensor, "-psr") ? 'primaryMaximumRange' : 'secondaryMaximumRange'];
-                $coberturas[$sensor]['polygons'] = recortarConFiltro($coberturas[$sensor]['polygons'], $infoCoral[$sensor], $sectores,
-                    alturaNivelMetros($fl), $alcance);
+                $coberturas[$sensor]['polygons'] = recortarConFiltro($coberturas[$sensor]['polygons'], $infoCoral[$sensor], $sectores, $alcance);
                 logger(NivelLog::Detalle, "Aplicado el filtro {$config['filtros'][$sensor]['nombre']} a " . textoNivel($fl) . ": " . count($sectores) . " sector(es)");
             }
 
