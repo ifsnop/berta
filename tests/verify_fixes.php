@@ -97,7 +97,7 @@ $ITEMS = [
     ['W13', 'Web support', 'FL000 over a sea exactly at the level: millimetre gaps (rounding) closed, so no flood of tiny rings', 'BERTA_HUECO_MINIMO_M', 'check_W13', false],
     ['W14', 'Web support', '--no-legend: KMZ without the legend image and its ScreenOverlay (multi-radar and minimum altitude map), the rest identical, also with -j', 'KML_leyenda_overlay()', 'check_W14', false],
     ['W15', 'Web support', 'Filters listed per sensor in -l --json (a malformed one with its error); -F rejects unknown, repeated, foreign or malformed filters before writing anything', 'inc.filtros.php', 'check_W15', false],
-    ['W16', 'Web support', '-F removes the sectors (slant range, azimuth, flight levels) of each radar filter from single-radar, multi-radar and minimum altitude output, same with -j, cache unfiltered', 'recortarConFiltro()', 'check_W16', false],
+    ['W16', 'Web support', '-F removes the sectors (ground range, azimuth, flight levels) of each radar filter from single-radar, multi-radar and minimum altitude output, same with -j, cache unfiltered', 'recortarConFiltro()', 'check_W16', false],
     ['W17', 'Web support', '--level-first: each KML document name starts with its level, and the multi-radar set loses "Multi N radares: "; without it the names are unchanged, also with -j', 'KML_nombre_documento()', 'check_W17', false],
     ['W10', 'Web support', 'x.rdb (with a primary) and x-psr.rdb: x-psr always comes from x-psr.rdb, with an N> warning naming both, in -l and the calculation', 'fusionarSensores()', 'check_W10', false],
     ['R1', 'Regression', 'Coverage matches the PREDICT reference GeoTIFFs (tests/predict/cases.json)', 'tests/predict_geotiff_compare.php', 'check_R1', false],
@@ -1807,13 +1807,14 @@ function check_W15(): array {
 
 function check_W16(): array {
     // La cobertura con filtro se compara punto a punto con la misma sin filtro: un punto sigue cubierto si lo estaba
-    // y no cae en ningún sector del nivel. Los puntos se sitúan por su rho oblicua con la geometría de ref_radar().
+    // y no cae en ningún sector del nivel. rho es la distancia geodésica sobre el suelo
+    // desde el radar, la misma en todos los niveles; el sector de 0 a 5 NM a FL350 la distingue de la oblicua.
     $ws = workspace('W16', true);
     $d = "$ws/spain.tsk/radar_data.rbk";
     $bad = [];
     $sectores = [ // niveles calculados: FL050, FL200 y FL350
         'paracuellos1' => [[20, 60, 350, 30, 0, 100], [60, 90, 350, 10.1, 0, 200], [60, 90, 10.1, 30, 50, 50], [6, 12, 0, 360, 200, 400],
-            [0, 9999, 100, 140.3, 200, 350], [0, 40, 200, 250, 350, 400], [30, 80, 240, 280, 51, 350]],
+            [0, 9999, 100, 140.3, 200, 350], [0, 40, 200, 250, 350, 400], [30, 80, 240, 280, 51, 350], [0, 5, 0, 360, 350, 400]],
         'barajas' => [[0, 50, 180, 270, 0, 400], [100, 'alcance', 0.1, 90.3, 0, 400],
             [20, 60, 10.1, 90.3, 0, 400], [60, 90, 10.1, 40.37, 0, 400], [60, 90, 40.37, 120.2, 0, 400], [25.5, 71.3, 90.3, 130, 0, 400]], // contiguos, con bordes a medio arco
     ];
@@ -1849,19 +1850,16 @@ function check_W16(): array {
     foreach ($sectores as $s => $lista) {
         $ref = ref_radar($ws, $s); $otro = 'barajas' === $s ? 'paracuellos1' : 'barajas';
         foreach ([50, 200, 350] as $fl) {
-            $h = $fl * 100 * PIE; $union = [];
+            $union = [];
             preg_match_all('#<Placemark>.*?<name>(\d+)-\d+</name>(.*?)</Placemark>#s', (string) union_folder($multi($con, $fl)), $pm, PREG_SET_ORDER);
             foreach ($pm as $m) $union[(int) $m[1]] = kml_polygons($m[2]);
             for ($i = 0; $i < 4000; $i++) {
-                // un tercio por todo el alcance, otro cerca del radar (rho oblicua) y otro junto a los lados de un sector
+                // un tercio por todo el alcance, otro cerca del radar y otro junto a los lados de un sector
                 $rho = $i % 3 ? 15 * $az01() : 250 * $az01(); $az = 360 * $az01();
                 if (2 === $i % 3) {
                     [$r0_, $r1_, $t0, $t1] = $lista[mt_rand(0, count($lista) - 1)];
                     $rho = $r0_ + (min(210, $r1_) - $r0_) * $az01(); $az = fmod(($i % 2 ? $t0 : $t1) + 358.5 + 3 * $az01(), 360);
                 }
-                $Rk = $ref['k'] * ref_radio_dir($ref['lat'], deg2rad($az)); $a = $Rk + $ref['hA']; $b = $Rk + $h;
-                $c = ($a * $a + $b * $b - ($rho * NM) ** 2) / (2 * $a * $b);
-                if ($c >= 1) continue; // esa rho no llega al nivel
                 $borde = false; $dentro = false;
                 foreach ($lista as [$r0_, $r1_, $t0, $t1, $f0, $f1]) {
                     if ($fl < $f0 || $fl > $f1) continue;
@@ -1872,7 +1870,7 @@ function check_W16(): array {
                     if ($enTheta && $rho > $r0_ && $rho < $r1_) $dentro = true;
                 }
                 if ($borde) continue;
-                [$la, $lo] = ref_destino($ref['lat'], $ref['lon'], acos($c) * $Rk, deg2rad($az));
+                [$la, $lo] = ref_destino($ref['lat'], $ref['lon'], $rho * NM, deg2rad($az));
                 $antesCubre = inside_polys($polys['sin'][$s][$fl], $la, $lo); $cubre = inside_polys($polys['con'][$s][$fl], $la, $lo);
                 $n++; if ($antesCubre && $dentro) $quitados++;
                 if ($cubre !== ($antesCubre && !$dentro)) $mal[] = sprintf('%s FL%03d rho %.2f az %.2f: %s', $s, $fl, $rho, $az, $cubre ? 'covered' : 'not covered');

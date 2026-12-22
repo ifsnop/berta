@@ -187,8 +187,8 @@ function sectoresEnNivel(array $sectores, int $fl): array
 }
 
 /**
- * Quita de una cobertura monoradar los sectores dados. Las distancias rho son oblicuas, como el alcance: a cada nivel
- * y acimut se pasan a distancia sobre el suelo con la misma geometría que el alcance (calculaAnguloMaximaCobertura()).
+ * Quita de una cobertura monoradar los sectores dados. Las distancias rho son sobre el suelo (geodésica WGS84
+ * desde el radar), así que un sector es el mismo a todos los niveles. No es el caso del alcance, que es oblicuo.
  *
  * Cada sector es un polígono sobre el elipsoide. Los cortes de todos los sectores (rho y theta) son vértices de todos
  * ellos: así dos sectores contiguos comparten exactamente el borde. Sin eso quedan entre los dos anillos de unos 10 cm
@@ -198,19 +198,13 @@ function sectoresEnNivel(array $sectores, int $fl): array
  * @param array $polygons anillos [[lat, lon], ...] de calculosFL()
  * @param array $radar datos del sensor de getRadars()
  * @param array $sectores sectores que afectan al nivel (sectoresEnNivel())
- * @param float $flm altitud del nivel (m)
  * @param float $alcance alcance oblicuo del cálculo (NM)
  * @return array|false anillos que quedan, o false si no queda cobertura
  */
-function recortarConFiltro(array $polygons, array $radar, array $sectores, float $flm, float $alcance): array|false
+function recortarConFiltro(array $polygons, array $radar, array $sectores, float $alcance): array|false
 {
-    $cabecera = cabeceraScreening($radar['screening']);
     // acimut en [0, 360) con los decimales del fichero: 30.1 + 360 vuelve a ser exactamente 30.1
     $acimut = fn(float $theta): float => round(fmod($theta, 360.0), 9);
-    $suelo = function (float $rho, float $theta) use ($cabecera, $radar, $flm): float { // NM oblicuas => NM sobre el suelo
-        $Rk = $cabecera['k-factor'] * radioDireccionalWGS84($radar['lat_rad'], deg2rad($theta));
-        return calculaAnguloMaximaCobertura(array('screening' => $cabecera + array('range' => $rho), 'range' => $rho), $flm, $Rk) * $Rk / BERTA_MILLA_NAUTICA_EN_METROS;
-    };
     $punto = fn(float $nm, float $theta): array => ($nm <= 0.0) ? array(rad2deg($radar['lat_rad']), rad2deg($radar['lon_rad']))
         : destino($radar['lat_rad'], $radar['lon_rad'], $nm * BERTA_MILLA_NAUTICA_EN_METROS, deg2rad($theta));
 
@@ -219,8 +213,8 @@ function recortarConFiltro(array $polygons, array $radar, array $sectores, float
     $cortesTheta = array();
     foreach ($sectores as $s) {
         $rhoFin = ($s['rho_fin'] >= $alcance) ? 1.1 * $alcance : $s['rho_fin'];
-        if ($s['rho_ini'] >= $alcance || $suelo($rhoFin, 0.0) <= 0.0) {
-            continue; // más allá del alcance, o el sector entero queda por debajo del nivel (rho menor que la diferencia de altitud)
+        if ($s['rho_ini'] >= $alcance) {
+            continue; // más allá del alcance
         }
         $t0 = fmod($s['theta_ini'], 360.0);
         $t1 = ($s['theta_fin'] > $t0) ? $s['theta_fin'] : $s['theta_fin'] + 360.0; // cruza el norte
@@ -243,20 +237,19 @@ function recortarConFiltro(array $polygons, array $radar, array $sectores, float
         }
         $angulos = array_values(array_unique(array_filter($angulos, fn(float $t): bool => $t >= $t0 && $t <= $t1), SORT_REGULAR));
         sort($angulos);
-        $arco = fn(float $rho): array => array_map(fn(float $t): array => $punto($suelo($rho, $acimut($t)), $acimut($t)), $angulos);
+        $arco = fn(float $rho): array => array_map(fn(float $t): array => $punto($rho, $acimut($t)), $angulos);
         // puntos interiores de un lado radial, de dentro a fuera
-        $lado = function (float $t) use ($suelo, $punto, $acimut, $cortesRho, $rho0, $rho1): array {
+        $lado = function (float $t) use ($punto, $acimut, $cortesRho, $rho0, $rho1): array {
             $t = $acimut($t);
-            [$d0, $d1] = array($suelo($rho0, $t), $suelo($rho1, $t));
-            $distancias = array_map(fn(float $rho): float => $suelo($rho, $t), $cortesRho);
-            for ($i = 1; $i * BERTA_FILTRO_PASO_RADIAL_NM < $d1; $i++) {
+            $distancias = $cortesRho;
+            for ($i = 1; $i * BERTA_FILTRO_PASO_RADIAL_NM < $rho1; $i++) {
                 $distancias[] = $i * BERTA_FILTRO_PASO_RADIAL_NM;
             }
-            $distancias = array_values(array_unique(array_filter($distancias, fn(float $d): bool => $d > $d0 && $d < $d1), SORT_REGULAR));
+            $distancias = array_values(array_unique(array_filter($distancias, fn(float $d): bool => $d > $rho0 && $d < $rho1), SORT_REGULAR));
             sort($distancias);
             return array_map(fn(float $d): array => $punto($d, $t), $distancias);
         };
-        $desdeRadar = ($suelo($rho0, $t0) <= 0.0);
+        $desdeRadar = ($rho0 <= 0.0);
         if ($t1 - $t0 >= 360.0) { // vuelta completa: un círculo o una corona, sin lados radiales
             $anillos = array(array_slice($arco($rho1), 0, -1));
             if (!$desdeRadar) {

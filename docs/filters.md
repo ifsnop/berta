@@ -1,6 +1,6 @@
 # Coverage filters (`-F`)
 
-A filter removes sectors from the coverage of one radar: a range of slant distances, a range of azimuths and a range
+A filter removes sectors from the coverage of one radar: a range of ground distances, a range of azimuths and a range
 of flight levels. It models a radar that is blanked, or not used, in some directions.
 
 Reference implementation: `inc.filtros.php`. Checker items W15 (files, listing, errors) and W16 (geometry).
@@ -33,7 +33,7 @@ One sector per line, six values separated by commas:
 
 | Field | Unit | Valid values |
 |---|---|---|
-| `rho_ini`, `rho_fin` | NM, **slant** range from the antenna | 0 or more, `rho_ini` < `rho_fin` |
+| `rho_ini`, `rho_fin` | NM, **ground** range from the radar | 0 or more, `rho_ini` < `rho_fin` |
 | `theta_ini`, `theta_fin` | degrees from true north, clockwise | 0 to 360, not the same azimuth |
 | `fl_ini`, `fl_fin` | flight level | whole numbers, 0 or more, `fl_ini` ≤ `fl_fin` |
 
@@ -70,10 +70,9 @@ php main.php -2 -r "barajas paracuellos1 sesolles" -s 0,400,10 -j auto -F "parac
   **The cache always holds the unfiltered coverage**: trying another filter does not compute the radar again, and
   filters are not part of the cache fingerprint. The multi-radar cache is keyed by the polygons it combines, so it
   needs nothing special.
-- Slant range becomes ground distance at each level and azimuth with the same geometry as the radar's range
-  (`calculaAnguloMaximaCobertura()`, antenna height and k factor from the screening header). It matters close to the
-  radar: at FL400, 10 NM of slant range are about 7.8 NM on the ground for an antenna at 700 m.
-- A sector whose `rho_fin` is less than the height difference with the level does not reach it and removes nothing.
+- `rho` is the WGS84 geodesic distance from the radar, so a sector has the same outline at every level. The radar's own
+  range and `-m` are still **slant** ranges, as in PREDICT: at FL400, 10 NM of slant range are only about 7.8 NM on the
+  ground. Until 2026-12-22 `rho` was read as a slant range too, and filters cut closer to the radar than they said.
 - Each sector is a polygon on the WGS84 ellipsoid, subtracted from the coverage like the cone of silence. It is not
   rounded to the azimuths of the screening. Arcs have a vertex every 0.5° (the chord is at most 4 m off at 250 NM).
 - The limits of every sector are vertices of all of them. Otherwise two adjacent sectors approximate their common

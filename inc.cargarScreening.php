@@ -198,36 +198,6 @@ function errorScreening(string $fichero, array $lineas, int $indice, string $mot
 }
 
 /**
- * Alturas de la antena y factor k de la cabecera de un screening (versión 1 o 2), con las claves que usa
- * cargarDatosTerreno(). No lee los acimuts: sirve cuando la cobertura sale de la caché y el terreno no se ha cargado.
- *
- * @return array{'k-factor': float, towerHeight: float, terrainHeight: float}
- */
-function cabeceraScreening(string $fichero): array
-{
-	static $leidas = array();
-	if (isset($leidas[$fichero])) {
-		return $leidas[$fichero];
-	}
-	$claves = array('k_factor' => 'k-factor', 'TowerHeight' => 'towerHeight', 'TerrainHeight' => 'terrainHeight');
-	$cabecera = array();
-	$f = @fopen($fichero, 'r');
-	while (false !== $f && count($cabecera) < count($claves) && false !== ($linea = fgets($f)) && !str_starts_with($linea, 'AZIMUTH')) {
-		if (preg_match('/^(k_factor|TowerHeight|TerrainHeight)\s+(\S+)/', trim($linea), $m)) {
-			$cabecera[$claves[$m[1]]] = doubleval($m[2]);
-		}
-	}
-	if (false !== $f) {
-		fclose($f);
-	}
-	if (count($cabecera) < count($claves)) {
-		logger(NivelLog::Error, "No se pueden leer k_factor, TowerHeight y TerrainHeight de la cabecera de >{$fichero}<");
-		exit(-1);
-	}
-	return $leidas[$fichero] = $cabecera;
-}
-
-/**
  * Esta funcion se encarga de abrir el fichero de terrenos y leer la informacion para almacenarla en memoria.
  * @param array $radar información del radar que vamos a procesar
  * @param float $forzarAlcance Forzar un alcance en millas náuticas (que viene de la definición del radar) si no queremos usar el del screening
